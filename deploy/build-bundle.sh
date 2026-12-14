@@ -18,7 +18,8 @@ exit 0
 __MUSE_ARCHIVE_PAYLOAD__
 BOOTSTRAP
 tar -czf - -C "$root" install.sh auth.js init-accounts.js package.json server.js \
-  deploy/ubuntu.sh deploy/muse-archive.service \
+  deploy/ubuntu.sh deploy/muse-archive.service deploy/update-worker.sh \
+  deploy/muse-archive-update.path deploy/muse-archive-update.service \
   public/index.html public/app.js public/style.css public/inter.woff2 public/Inter-LICENSE.txt |
   base64 >>"$partial"
 mv -- "$partial" "$output"

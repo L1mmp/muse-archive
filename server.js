@@ -14,6 +14,16 @@ if (publicUrl && (publicUrl.protocol !== 'https:' || publicUrl.href !== publicUr
 }
 const auth = createAuth(!!publicUrl);
 let uploadInProgress = false;
+let archiveWritesInProgress = 0;
+const updateDir = process.env.MUSE_UPDATE_DIR;
+const updateInbox = updateDir && path.join(updateDir, 'inbox');
+const updateRequest = updateInbox && path.join(updateInbox, 'request');
+const updateStatus = updateDir && path.join(updateDir, 'status.json');
+// The worker rejects requests older than 20 minutes and has a 15-minute start timeout.
+const queuedUpdateLimit = 22 * 60 * 1000;
+const runningUpdateLimit = 20 * 60 * 1000;
+const commitHash = /^[0-9a-f]{40}$/;
+const currentVersion = readCurrentVersion();
 const videoLimit = 64 * 1024 * 1024;
 const archiveInstance = randomUUID();
 let archiveRevision = 0;
@@ -36,6 +46,61 @@ function initializeFolders(base) {
 }
 const mime = { '.woff2': 'font/woff2', '.txt': 'text/plain', '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp', '.mp4': 'video/mp4', '.css': 'text/css', '.js': 'text/javascript', '.html': 'text/html' };
 const fail = (status, message) => { throw Object.assign(new Error(message), { status }); };
+
+function readCurrentVersion() {
+  try {
+    const version = fs.readFileSync(path.join(root, 'version'), 'utf8').trim();
+    return commitHash.test(version) ? version : null;
+  } catch { return null; }
+}
+
+function readUpdateState() {
+  let status = { state: 'idle' };
+  if (!updateDir) return { available: false, status };
+  try {
+    const pending = fs.lstatSync(updateRequest, { throwIfNoEntry: false });
+    const now = Date.now();
+    const staleRequest = pending && now - pending.mtimeMs > queuedUpdateLimit;
+    if (pending) status = { state: staleRequest ? 'failed' : 'queued', updatedAt: pending.mtime.toISOString() };
+    let saved;
+    try { saved = JSON.parse(fs.readFileSync(updateStatus, 'utf8')); }
+    catch (error) { if (error.code !== 'ENOENT') throw error; }
+    if (saved !== undefined) {
+      if (!['idle', 'running', 'succeeded', 'failed'].includes(saved?.state)) return { available: false, status };
+      if (!pending || saved.state === 'running') {
+        status = { state: saved.state };
+        const updatedAt = typeof saved.updatedAt === 'string' ? Date.parse(saved.updatedAt) : NaN;
+        if (!Number.isNaN(updatedAt)) status.updatedAt = new Date(updatedAt).toISOString();
+        if (saved.state === 'running' && (!pending || now - (Number.isNaN(updatedAt) ? pending.mtimeMs : updatedAt) > runningUpdateLimit)) {
+          return { available: false, status: { ...status, state: 'failed' } };
+        }
+        if (typeof saved.commit === 'string' && commitHash.test(saved.commit)) status.version = saved.commit;
+        if (saved.state === 'succeeded' && saved.result === 'already-current') status.result = saved.result;
+      }
+    }
+    if (staleRequest || !fs.statSync(updateInbox).isDirectory()) return { available: false, status };
+    fs.accessSync(updateInbox, fs.constants.W_OK | fs.constants.X_OK);
+    return { available: true, status };
+  } catch { return { available: false, status }; }
+}
+
+function updateBusy(status) {
+  return status.state === 'queued' || status.state === 'running';
+}
+
+function queueUpdate() {
+  const { available, status } = readUpdateState();
+  if (updateBusy(status)) fail(409, 'Обновление архива уже выполняется.');
+  if (!available) fail(503, 'Обновление с сайта недоступно.');
+  if (archiveWritesInProgress) fail(409, 'Архив сохраняет изменения. Дождитесь окончания и попробуйте снова.');
+  try { fs.closeSync(fs.openSync(updateRequest, 'wx', 0o600)); }
+  catch (error) {
+    if (error.code === 'EEXIST') fail(409, 'Обновление архива уже выполняется.');
+    fail(503, 'Не удалось запустить обновление архива.');
+  }
+  return { state: 'queued', updatedAt: new Date().toISOString() };
+}
+
 function write(file, value) {
   const tmp = file + '.' + randomUUID() + '.tmp';
   fs.writeFileSync(tmp, JSON.stringify(value, null, 2) + '\n');
@@ -90,7 +155,7 @@ async function json(req, limit = 65 * 1024 * 1024) {
   if (Number(req.headers['content-length']) > limit) fail(413, 'Превышен размер запроса.');
   const chunks = [];
   let bytes = 0;
-  for await (const chunk of req) {
+  for await (const chunk of req.iterator({ destroyOnReturn: false })) {
     bytes += chunk.length;
     if (bytes > limit) fail(413, 'Превышен размер запроса.');
     chunks.push(chunk);
@@ -343,6 +408,7 @@ const server = http.createServer({ requestTimeout: 120000 }, async (req, res) =>
   res.setHeader('Cache-Control', 'no-store');
   res.setHeader('X-Content-Type-Options', 'nosniff');
   let holdsUploadSlot = false;
+  let writesArchive = false;
   try {
     const host = req.headers.host;
     const validHost = publicUrl ? host === publicUrl.host : /^(?:localhost|127\.0\.0\.1)(?::[0-9]{1,5})?$/i.test(host || '');
@@ -353,6 +419,23 @@ const server = http.createServer({ requestTimeout: 120000 }, async (req, res) =>
     const modelId = url.searchParams.get('model') ?? 'default';
     const archiveRoute = route.startsWith('/image/') || (route.startsWith('/api/') && !route.startsWith('/api/auth/'));
     if (archiveRoute && !auth.hasSession(req)) fail(401, 'Войдите в архив.');
+    if (route === '/api/update') {
+      if ((req.headers.origin && req.headers.origin !== origin) || url.search) fail(403, 'Запрос отклонён.');
+      if (req.method === 'GET') {
+        return reply(200, { allowed: true, currentVersion, ...readUpdateState() });
+      }
+      if (req.method !== 'POST') {
+        res.setHeader('Allow', 'GET, POST');
+        fail(405, 'Метод запроса не поддерживается.');
+      }
+      if (req.headers.origin !== origin || req.headers['content-type']?.split(';')[0] !== 'application/json') {
+        fail(403, 'Запрос отклонён.');
+      }
+      const data = await json(req, 256);
+      if (data?.confirm !== true || Object.keys(data).length !== 1) fail(400, 'Подтвердите обновление архива.');
+      if (!auth.hasSession(req)) fail(401, 'Войдите в архив.');
+      return reply(202, { allowed: true, available: true, currentVersion, status: queueUpdate() });
+    }
     if (req.method === 'GET' || (req.method === 'HEAD' && route.startsWith('/image/'))) {
       if (route === '/api/events') {
         if (req.headers.origin && req.headers.origin !== origin) fail(403, 'Запрос отклонён.');
@@ -402,6 +485,10 @@ const server = http.createServer({ requestTimeout: 120000 }, async (req, res) =>
     }
     const itemRoute = route === '/api/items' || route.startsWith('/api/items/');
     if (!itemRoute && !videoRoute && route !== '/api/model' && route !== '/api/models') fail(404, 'Материал не найден.');
+    if (updateBusy(readUpdateState().status)) {
+      res.setHeader('Retry-After', '5');
+      fail(503, 'Архив обновляется. Повторите сохранение через несколько секунд.');
+    }
     if (itemRoute || videoRoute) {
       if (uploadInProgress) {
         res.setHeader('Retry-After', '5');
@@ -409,6 +496,8 @@ const server = http.createServer({ requestTimeout: 120000 }, async (req, res) =>
       }
       uploadInProgress = holdsUploadSlot = true;
     }
+    archiveWritesInProgress++;
+    writesArchive = true;
     if (videoRoute) {
       const itemId = url.searchParams.get('item');
       const item = await saveVideo(req, modelDirectory(modelId), url.searchParams.get('title'), itemId);
@@ -447,6 +536,9 @@ const server = http.createServer({ requestTimeout: 120000 }, async (req, res) =>
     if (!res.headersSent) reply(error.status || 500, { error: error.status ? error.message : 'Не удалось прочитать или сохранить архив.' });
     else res.destroy();
   }
-  finally { if (holdsUploadSlot) uploadInProgress = false; }
+  finally {
+    if (holdsUploadSlot) uploadInProgress = false;
+    if (writesArchive) archiveWritesInProgress--;
+  }
 });
 server.listen(port, '127.0.0.1', () => console.log('Muse Archive — http://127.0.0.1:' + server.address().port));

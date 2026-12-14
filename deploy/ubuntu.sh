@@ -8,14 +8,18 @@ source /etc/os-release
 
 requested_origin=${1:-}
 requested_port=${2:-}
+release_commit=${MUSE_RELEASE_COMMIT:-}
 src=$(cd "$(dirname "$0")/.." && pwd)
 app=/opt/muse-archive
 state=/var/lib/muse-archive
+update_state=/var/lib/muse-archive-update
 settings=/etc/muse-archive.env
 unit=muse-archive.service
 unit_path=/etc/systemd/system/$unit
+update_path=muse-archive-update.path
 [[ $src != "$app" ]] || fail "Keep the source checkout outside $app, for example in ~/muse-source."
 [[ -z ${NODE_VERSION:-} || $NODE_VERSION =~ ^24\.[0-9]+\.[0-9]+$ ]] || fail "Expected NODE_VERSION=24.x.y."
+[[ -z $release_commit || $release_commit =~ ^[0-9a-f]{40}$ ]] || fail "Invalid Muse Archive release commit."
 
 umask 077
 exec 9>/run/lock/muse-archive-install.lock
@@ -28,6 +32,8 @@ switching=0
 previous_active=0
 restart_attempted=0
 enable_attempted=0
+update_start_attempted=0
+update_enable_attempted=0
 changed_files=()
 
 probe() {
@@ -43,6 +49,8 @@ cleanup() {
   trap - EXIT INT TERM
   if (( status && switching )); then
     echo "Muse Archive update failed. Restoring the previous installation." >&2
+    if (( update_start_attempted )); then systemctl stop "$update_path" || restored=1; fi
+    if (( update_enable_attempted )); then systemctl disable "$update_path" || restored=1; fi
     if (( restart_attempted )); then systemctl stop "$unit" || restored=1; fi
     if (( enable_attempted )); then
       systemctl disable "$unit" || restored=1
@@ -96,7 +104,7 @@ app_files=(auth.js init-accounts.js package.json server.js
   public/index.html public/app.js public/style.css public/inter.woff2 public/Inter-LICENSE.txt)
 if [[ $installed_node_version =~ ^v24\.[0-9]+\.[0-9]+$ &&
   ( -z ${NODE_VERSION:-} || $installed_node_version == v"$NODE_VERSION" ) ]]; then
-  ensure_packages curl iproute2
+  ensure_packages curl iproute2 ca-certificates git
 else
   ensure_packages curl iproute2 ca-certificates git gpg xz-utils
   case $(dpkg --print-architecture) in
@@ -128,6 +136,8 @@ fi
 
 id muse-archive >/dev/null 2>&1 || useradd --system --user-group --home-dir "$state" --shell /usr/sbin/nologin muse-archive
 install -d -o muse-archive -g muse-archive -m 0700 "$state"
+install -d -o root -g muse-archive -m 0750 "$update_state"
+install -d -o root -g muse-archive -m 0770 "$update_state/inbox"
 previous_port=4173
 previous_origin=
 db_path="$state/accounts.sqlite"
@@ -217,6 +227,15 @@ elif [[ $port != "$previous_port" || $origin != "$previous_origin" ]]; then
   if [[ $origin != "$previous_origin" ]]; then printf 'MUSE_PUBLIC_ORIGIN=%s\n' "$origin" >>"$stage/environment"; fi
 fi
 
+if [[ -z $release_commit && -e $src/.git ]] &&
+  source_status=$(git -C "$src" status --porcelain --untracked-files=normal 2>/dev/null) && [[ -z $source_status ]]; then
+  release_commit=$(git -C "$src" rev-parse --verify HEAD 2>/dev/null || true)
+fi
+printf '%s\n' "$release_commit" >"$stage/version"
+chmod 0644 "$stage/version"
+install -m 0755 "$src/deploy/update-worker.sh" "$stage/update-worker"
+bash -n "$stage/update-worker"
+
 install -d -m 0755 "$app" "$app/bin" "$app/public"
 targets=()
 staged=()
@@ -228,11 +247,22 @@ if [[ -f $stage/environment ]]; then
   targets+=("$settings")
   staged+=("$stage/environment")
 fi
-if ! cmp -s -- "$src/deploy/$unit" "$unit_path"; then
-  install -m 0644 "$src/deploy/$unit" "$stage/unit"
-  targets+=("$unit_path")
-  staged+=("$stage/unit")
+targets+=("$app/version" "$app/bin/muse-archive-update")
+staged+=("$stage/version" "$stage/update-worker")
+if [[ ! -e $update_state/status.json ]]; then
+  printf '{"state":"idle","commit":null,"updatedAt":"%s"}\n' "$(date -u +%FT%TZ)" >"$stage/update-status"
+  chgrp muse-archive "$stage/update-status"
+  chmod 0640 "$stage/update-status"
+  targets+=("$update_state/status.json")
+  staged+=("$stage/update-status")
 fi
+for unit_file in "$unit" "$update_path" muse-archive-update.service; do
+  if ! cmp -s -- "$src/deploy/$unit_file" "/etc/systemd/system/$unit_file"; then
+    install -m 0644 "$src/deploy/$unit_file" "$stage/$unit_file"
+    targets+=("/etc/systemd/system/$unit_file")
+    staged+=("$stage/$unit_file")
+  fi
+done
 for target in "${targets[@]}"; do
   if [[ -e $target || -L $target ]]; then
     install -d "$(dirname "$stage/backup$target")"
@@ -258,6 +288,14 @@ systemctl is-active --quiet "$unit" || fail "The new Muse Archive systemd servic
 if ! systemctl is-enabled --quiet "$unit"; then
   enable_attempted=1
   systemctl enable "$unit"
+fi
+if ! systemctl is-enabled --quiet "$update_path"; then
+  update_enable_attempted=1
+  systemctl enable "$update_path"
+fi
+if ! systemctl is-active --quiet "$update_path"; then
+  update_start_attempted=1
+  systemctl start "$update_path"
 fi
 switching=0
 echo "Muse Archive is listening on 127.0.0.1:$port."

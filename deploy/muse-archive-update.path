@@ -1,0 +1,8 @@
+[Unit]
+Description=Watch for Muse Archive update requests
+
+[Path]
+PathExists=/var/lib/muse-archive-update/inbox/request
+
+[Install]
+WantedBy=multi-user.target

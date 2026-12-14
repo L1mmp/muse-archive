@@ -133,6 +133,23 @@ h2 { font-size: 19px; letter-spacing: -.035em; font-weight: 600; line-height: 1.
 .card { padding: 16px; background: var(--surface); min-height: 78px; border-right: 1px solid var(--line); border-bottom: 1px solid var(--line) }
 .card:hover { background: light-dark(#f3f3f5,#141414); border-color: var(--hover) }
 .card>svg { margin-left: auto; color: var(--muted) }
+.video-preview { position: relative; display: grid; place-items: center; flex: none; width: 84px; aspect-ratio: 8/5; overflow: hidden; border-radius: 4px; background: light-dark(#e4f0f3,#13252a); color: var(--accent); pointer-events: none }
+.row .video-preview { width: 58px }
+.node .video-preview { width: 52px }
+.video-preview .video-preview-image,.video-preview-motion { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; object-position: center 36%; border-radius: 0 }
+.video-preview-play { position: absolute; z-index: 1; display: grid; place-items: center; width: 23px; height: 23px; border: 1px solid #ffffff80; border-radius: 50%; background: #10161dcc; color: #fff }
+.video-preview-play svg { width: 12px; height: 12px; margin-left: 1px; fill: currentColor }
+[data-still] .video-preview-play { bottom: 4px; left: 4px }
+[data-moving] .video-preview-play { visibility: hidden }
+.video-cards { grid-template-columns: repeat(auto-fill,minmax(min(204px,100%),1fr)); align-items: start; gap: 12px; border: 0 }
+.video-cards .card { display: grid; grid-template-columns: minmax(0,1fr) auto; align-content: start; gap: 8px; padding: 8px 8px 12px; border: 1px solid var(--line); border-radius: 6px }
+.video-cards .card:hover { border-color: var(--accent) }
+.video-cards .card>span:nth-child(2) { padding-left: 3px }
+.video-cards .video-preview { grid-column: 1/-1; width: 100% }
+.video-cards .video-preview[data-portrait] { aspect-ratio: 4/5 }
+.video-cards .video-preview-play { width: 31px; height: 31px }
+.video-cards [data-still] .video-preview-play { bottom: 7px; left: 7px }
+.video-cards .video-preview-play svg { width: 15px; height: 15px }
 .empty { padding: 15px }
 .detail { padding: clamp(18px,3vw,38px) }
 .detail-head { justify-content: flex-start; flex-wrap: wrap }
@@ -146,6 +163,12 @@ h2 { font-size: 19px; letter-spacing: -.035em; font-weight: 600; line-height: 1.
 dialog { background: var(--raised); color: inherit; border: 1px solid var(--hover); border-radius: 9px; padding: 24px; width: min(510px,94vw); max-height: 90dvh }
 dialog::backdrop { background: #000b; backdrop-filter: blur(3px) }
 .dialoghead { margin-bottom: 17px }
+.site-update { font-size: 13px }
+.site-update p:not(:empty)+p:not(:empty) { margin-top: 12px }
+#update-version { color: var(--muted); font: 12px var(--mono) }
+#update-state { color: var(--secondary-text) }
+#update-error { color: light-dark(#994200,#ffad54) }
+#update-confirm:disabled { opacity: .55; cursor: default }
 form label:not(.check) { display: grid; gap: 5px; margin: 12px 0; font-size: 13px }
 input:not([type=checkbox]),textarea,select { width: 100%; background: light-dark(#fafafa,#090909); border: 1px solid var(--hover); border-radius: 5px; padding: 9px; font-size: 14px }
 textarea { resize: vertical }
@@ -214,6 +237,10 @@ dialog.viewer { width: fit-content; max-width: 96vw; padding: 16px; max-height: 
 .viewer-controls button:disabled { opacity: .35; cursor: default }
 @keyframes pulse { to { opacity: .5 } }
 @media(prefers-reduced-motion: reduce) { *,*::before,*::after { animation: none!important; transition: none!important } }
+@media(max-width: 900px) {
+  #site-update { min-height: 32px; width: 32px; padding: 5px }
+  #site-update span { display: none }
+}
 @media(max-width: 760px) {
   .topbar,#tabs { padding-inline: 18px }
   .topbar { gap: 12px; height: 55px }
@@ -229,6 +256,8 @@ dialog.viewer { width: fit-content; max-width: 96vw; padding: 16px; max-height: 
   .metrics a>svg { display: none }
 }
 @media(max-width: 520px) {
+  .top-actions:has(#site-update:not([hidden])) { gap: 5px }
+  .video-cards { grid-template-columns: repeat(auto-fill,minmax(min(150px,100%),1fr)) }
   #find span,#find kbd,.slash { display: none }
   #project { max-width: 36vw }
   .brand { font-size: 0; gap: 0 }

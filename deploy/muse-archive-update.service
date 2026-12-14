@@ -1,0 +1,15 @@
+[Unit]
+Description=Update Muse Archive from GitHub main
+After=network.target
+
+[Service]
+Type=oneshot
+ExecStart=/opt/muse-archive/bin/muse-archive-update apply
+ExecStopPost=/opt/muse-archive/bin/muse-archive-update finish
+RuntimeDirectory=muse-archive-update
+RuntimeDirectoryMode=0700
+Environment=PATH=/usr/sbin:/usr/bin:/sbin:/bin
+PrivateTmp=true
+UMask=0077
+TimeoutStartSec=15min
+TimeoutStopSec=90s

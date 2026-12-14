@@ -10,6 +10,8 @@ const paths = {
   post:'M5 3h11l3 3v15H5z M8 10h8m-8 4h8m-8 3h5',
   idea:'M9 17c0-3-4-4-4-8a7 7 0 0114 0c0 4-4 5-4 8z M10 21h4',
   video:'M3 6h12v13H3z M15 10l6-3v11l-6-3',
+  play:'M9 5l11 7-11 7z',
+  refresh:'M20 5v5h-5 M20 10a8 8 0 1 0 .1 4',
   spec:'M5 4h14v17H5z M9 4v17m3-12h4m-4 4h4',
   plus:'M12 5v14M5 12h14', minus:'M5 12h14', search:'M16 16l5 5 M18 10a8 8 0 11-16 0 8 8 0 1116 0',
   arrow:'M6 17 18 5M7 5h11v11', right:'m9 5 7 7-7 7', grid:'M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z',
@@ -35,6 +37,10 @@ function modelUrl(path, id=modelId) {
 const imageUrl = (i,id=modelId) => modelUrl('/image/'+encodeURIComponent(i.id)+'?v='+encodeURIComponent(i.updated),id);
 const hasVideoFile = i => i.kind==='video' && /\.mp4$/i.test(i.file || '');
 const videoUrl = i => modelUrl('/image/'+encodeURIComponent(i.id)+'/'+encodeURIComponent(i.file));
+function videoPreview(i, inVideoFolder=false) {
+  if(!hasVideoFile(i)) return inVideoFolder && !i.file ? `<span class="video-preview" aria-hidden="true">${ico('video',26)}</span>` : '';
+  return `<span class="video-preview" data-video-preview="${h(videoUrl(i))}" aria-hidden="true"><img class="video-preview-image" alt="" hidden><span class="video-preview-play">${ico('play',14)}</span></span>`;
+}
 const cover = () => items.find(i=>i.kind==='photo'&&i.file);
 const badge = (kind,size=16) => `<i class="type-icon">${ico(kind,size)}</i>`;
 function notice(msg){$('#toast').textContent=msg;$('#toast').classList.add('on');clearTimeout(timer);timer=setTimeout(()=>$('#toast').classList.remove('on'),2600);}
@@ -43,9 +49,9 @@ function apiResult(status,result,url,generation){
   if(status<200 || status>=300 || !result) throw Object.assign(Error(result?.error || 'Архив не ответил на запрос.'),{status});
   return result;
 }
-async function api(url,data){
+async function api(url,data,{useModel=true}={}){
   const generation=authGeneration;
-  const res=await fetch(modelUrl(url),data?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)}:{});
+  const res=await fetch(useModel?modelUrl(url):url,data?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)}:{});
   return apiResult(res.status,await res.json().catch(()=>null),url,generation);
 }
 function load(live=false){
@@ -62,7 +68,10 @@ function load(live=false){
     if(initial || changed || !live) render(!initial);
     else if(route()==='models') catalogue();
     if(changed) $('#query')?.dispatchEvent(new Event('input'));
-    if(initial) connectEvents();
+    if(initial) {
+      connectEvents();
+      refreshUpdate();
+    }
     pollTimer ??= setInterval(()=>{
       if(!events || events.readyState!==EventSource.OPEN || !serverRevision) {
         connectEvents();
@@ -121,6 +130,8 @@ function showLogin(){
   $('#avatar').replaceChildren();
   $('#project span').textContent='Модели';
   $('#panel').replaceChildren();
+  stillCache.clear();
+  resetUpdate();
   items=[];
   model={};
   document.title='Вход · Muse Archive';
@@ -128,6 +139,7 @@ function showLogin(){
     <form id="signin"><label>Логин<input name="login" autocomplete="username" required maxlength="128"></label>
     <label>Пароль<input name="password" type="password" autocomplete="current-password" required maxlength="1024"></label>
     <div role="alert" id="signin-error"></div><button class="primary" type="submit">Войти</button></form></section>`;
+  syncVideoPreviews();
   const form=$('#signin'), button=form.querySelector('button');
   form.onsubmit=async event=>{
     event.preventDefault();
@@ -198,7 +210,7 @@ function stamp(value) {
   return Number.isNaN(d.getTime()) ? '—' : `${dateFormat.format(d)} · ${shortTime.format(d)}`;
 }
 function recentList(sorted) {
-  return `<div class="recent">${sorted.slice(0,5).map(i=>`<a href="#item/${i.id}" class="row" data-kind="${i.kind}">${badge(i.kind)}<span><b>${h(i.title)}</b><small>${types[i.kind][1]}</small></span><time datetime="${h(i.updated)}">${stamp(i.updated)}</time>${ico('right',13)}</a>`).join('') || '<p class="empty">В архиве пока нет материалов.</p>'}</div>`;
+  return `<div class="recent">${sorted.slice(0,5).map(i=>`<a href="#item/${i.id}" class="row" data-kind="${i.kind}">${videoPreview(i) || badge(i.kind)}<span><b>${h(i.title)}</b><small>${types[i.kind][1]}</small></span><time datetime="${h(i.updated)}">${stamp(i.updated)}</time>${ico('right',13)}</a>`).join('') || '<p class="empty">В архиве пока нет материалов.</p>'}</div>`;
 }
 function overview(){
   const photo = cover();
@@ -216,16 +228,16 @@ function overview(){
     <section class="metrics" aria-label="Статистика архива">${stats.map(([url,icon,label,value])=>`<a href="#${url}"><span>${ico(icon,15)}${label}</span><strong>${value}</strong>${ico('arrow',14)}</a>`).join('')}</section>
     <div class="lower-grid"><section class="box"><div class="panelhead"><h2>Последние материалы</h2><a href="#library">Все материалы ${ico('right',13)}</a></div>${recentList(sorted)}</section><section class="box"><div class="panelhead"><h2>Папки</h2>${ico('folder',16)}</div>${folders()}</section></div>`;
 }
-function cards(list) {
+function cards(list, inVideoFolder=false) {
   const entries = list.map(i=>{
     const photos = i.kind === 'set' ? frames(i) : [];
     const preview = photos.length
       ? `<span class="filmstrip">${photos.slice(0,3).map(p=>`<img src="${h(p.url)}" loading="lazy" alt="">`).join('')}</span>`
-      : i.file && !hasVideoFile(i) ? `<img src="${imageUrl(i)}" alt="">` : badge(i.kind,22);
+      : videoPreview(i,inVideoFolder) || (i.file ? `<img src="${imageUrl(i)}" alt="">` : badge(i.kind,22));
     const subtitle = types[i.kind][1] + (i.kind === 'set' ? ' · '+photos.length+' фото' : '');
     return `<a class="card" data-kind="${i.kind}" href="#item/${i.id}">${preview}<span><small>${subtitle}</small><b>${h(i.title)}</b></span>${ico('right',14)}</a>`;
   });
-  return `<div class="cards">${entries.join('') || '<p class="empty">Пока пусто. Добавьте первый материал.</p>'}</div>`;
+  return `<div class="cards${inVideoFolder?' video-cards':''}">${entries.join('') || '<p class="empty">Пока пусто. Добавьте первый материал.</p>'}</div>`;
 }
 function heading(s,sub=''){return `<div class="section-head"><div><h2>${h(s)}</h2>${sub?`<p>${h(sub)}</p>`:''}</div></div>`;}
 const editButton = '<button class="secondary" id="edit">'+ico('pen',15)+'Редактировать</button>';
@@ -275,6 +287,7 @@ function guide(live=false) {
     </div></section><section class="box"><div class="panelhead"><h2>Мастер-промпт карусели</h2></div><div class="guide-content">
     ${prompts.length?`<select id="guide-prompt" aria-label="Мастер-промпт">${prompt?'':'<option value="">Выбери промпт из архива</option>'}${options(prompts,prompt?.id)}</select>${prompt?`<details${promptOpen?' open':''}><summary>Посмотреть текст</summary><p class="bodytext">${h(prompt.body)}</p></details><button class="secondary" id="guide-copy">${ico('copy',14)}Скопировать промпт</button>`:''}`:'<a class="secondary" href="#folder/prompt">Добавить мастер-промпт</a>'}
     </div></section></div></div>`;
+  syncVideoPreviews();
   $('#main').querySelectorAll('[data-step]').forEach(box=>box.onchange=()=>{
     state[box.dataset.step]=box.checked;
     remember();
@@ -354,7 +367,7 @@ function render(live=false){
  title='Карта модели';html=pageHead('Карта связей',addButton())+`<section class="graphsection"><div class="graphframe"><div class="graphinfo"><b></b> ${items.length+1} узлов</div><div id="viewport"><div id="paper"></div></div><div class="controls"><button id="minus" aria-label="Уменьшить">${ico('minus',15)}</button><span id="scale"></span><button id="plus" aria-label="Увеличить">${ico('plus',15)}</button><button id="fit" title="Вписать граф" aria-label="Вписать граф">${ico('fit',15)}</button></div></div></section>`;
  }else if(r==='spec'){title='Мастер-спека';html=`<div class="detail"><div class="detail-head">${ico('spec')}<small>Мастер-спека</small>${editButton}${addButton()}</div><h1>${h(model.name)}</h1><p class="bodytext">${h(model.body)}</p></div>${heading('Мастер-промпты')}${cards(items.filter(i=>i.kind==='prompt'))}${heading('Референсы и лор')}${cards(items.filter(i=>['photo','lore'].includes(i.kind)))}`;
  }else if(r.startsWith('item/')&&i){title=i.title;if(!sameVideo)html=detail(i);}
- else if(r==='library'||(r.startsWith('folder/')&&types[id])){title=r==='library'?'Все материалы':types[id][0];html=pageHead(title,addButton())+`<div class="library-layout"><section>${cards(items.filter(i=>r==='library'||i.kind===id))}</section><section class="box"><div class="panelhead"><h2>Папки</h2><a href="#library">Все</a></div>${folders(id)}</section></div>`;}
+ else if(r==='library'||(r.startsWith('folder/')&&types[id])){title=r==='library'?'Все материалы':types[id][0];html=pageHead(title,addButton())+`<div class="library-layout"><section>${cards(items.filter(i=>r==='library'||i.kind===id),id==='video')}</section><section class="box"><div class="panelhead"><h2>Папки</h2><a href="#library">Все</a></div>${folders(id)}</section></div>`;}
  else {title='Материал не найден';html=heading(title)+'<a href="#map">К карте модели</a>';}
  document.title=title+' · Muse Archive';
  if(sameVideo){
@@ -369,6 +382,7 @@ function render(live=false){
    graph();
    if(previousScroll) $('#viewport').scrollTo(...previousScroll);
  }
+ syncVideoPreviews();
  if($('#edit'))$('#edit').onclick=()=>r==='spec'?editModel():editItem(i);
  if(i?.kind==='set' && $('.thumbnails')) $('.thumbnails').onclick=e=>{
    const button=e.target.closest('[data-frame]');
@@ -390,16 +404,196 @@ function graph(){
  const step=p.x<q.x?1:-1;const yoff=Math.abs(q.x-p.x)>490?-65:0;
  return `<path d="M${p.x+80*step} ${p.y} C${mid} ${p.y+yoff},${mid} ${q.y+yoff},${q.x-80*step} ${q.y}"/>`;}).join('');
  const p=cover();
- const nodes=items.map(i=>`<a class="node" data-kind="${i.kind}" href="#item/${i.id}" style="left:${pts[i.id].x}px;top:${pts[i.id].y}px">${i.file && !hasVideoFile(i)?`<img class="node-photo" src="${imageUrl(i)}" alt="">`:badge(i.kind,18)}<span><small>${types[i.kind][1]}</small><strong>${h(i.title)}</strong></span></a>`).join('');
+ const nodes=items.map(i=>`<a class="node" data-kind="${i.kind}" href="#item/${i.id}" style="left:${pts[i.id].x}px;top:${pts[i.id].y}px">${videoPreview(i) || (i.file?`<img class="node-photo" src="${imageUrl(i)}" alt="">`:badge(i.kind,18))}<span><small>${types[i.kind][1]}</small><strong>${h(i.title)}</strong></span></a>`).join('');
  const vp=$('#viewport'),paper=$('#paper');
  paper.innerHTML=`<div id="drawing" style="width:${width}px;height:${height}px"><svg class="edges" width="${width}" height="${height}">${lines}</svg><a class="modelnode" style="left:${pts.model.x}px;top:${pts.model.y}px" href="#spec">${p?`<img src="${imageUrl(p)}" alt="">`:ico('person')}<span><small>МОДЕЛЬ</small><strong>${h(model.name)}</strong></span></a>${nodes}</div>`;
  function size(){const scale=Math.max(.65,Math.min(vp.clientWidth/width,vp.clientHeight/height))*zoom;$('#drawing').style.transform=`scale(${scale})`;paper.style.width=width*scale+'px';paper.style.height=height*scale+'px';$('#scale').textContent=Math.round(zoom*100)+'%';}
  $('#plus').onclick=()=>{zoom=Math.min(2.4,zoom+.2);size();};$('#minus').onclick=()=>{zoom=Math.max(.6,zoom-.2);size();};$('#fit').onclick=()=>{zoom=Math.min(1,vp.clientWidth/(width*.65),vp.clientHeight/(height*.65));size();vp.scrollTo(0,0);};resize=new ResizeObserver(size);resize.observe(vp);size();
 }
 const dialog=$('#dialog');
+const previewSelector='[data-video-preview]';
+const reducedMotion=matchMedia('(prefers-reduced-motion: reduce)');
+const stillCache=new Map(), stillQueue=new Set(), failedStills=new WeakSet();
+const previewScope=()=>dialog.open ? dialog : $('#main');
+let stillJob, hoveredPreview, focusedPreview, selectedPreview, stopMotion;
+const stillObserver=new IntersectionObserver(entries=>{
+  const scope=previewScope();
+  for(const {target,isIntersecting} of entries) {
+    if(isIntersecting && scope.contains(target)) {
+      if(stillJob?.preview!==target) stillQueue.add(target);
+    }
+    else {
+      stillQueue.delete(target);
+      if(stillJob?.preview===target) cancelStill();
+    }
+  }
+  nextStill();
+});
+
+function previewVideo() {
+  const video=document.createElement('video');
+  video.muted=true;
+  video.playsInline=true;
+  video.preload='metadata';
+  video.addEventListener('loadedmetadata',()=>{
+    video.currentTime=Math.min(.35,video.duration/3);
+  },{once:true});
+  return video;
+}
+function releasePreviewVideo(video) {
+  video.pause();
+  video.removeAttribute('src');
+  video.load();
+  video.remove();
+}
+function showStill(preview,{src,portrait}) {
+  const image=preview.querySelector('img');
+  image.src=src;
+  image.hidden=false;
+  preview.dataset.still='';
+  preview.toggleAttribute('data-portrait',portrait);
+}
+function cancelStill() {
+  const {video,timeout}=stillJob;
+  stillJob=undefined;
+  clearTimeout(timeout);
+  releasePreviewVideo(video);
+}
+function nextStill() {
+  if(stillJob || document.hidden || !stillQueue.size) return;
+  const [preview]=stillQueue;
+  stillQueue.delete(preview);
+  const url=preview.dataset.videoPreview;
+  if(stillCache.has(url)) {
+    showStill(preview,stillCache.get(url));
+    stillObserver.unobserve(preview);
+    return nextStill();
+  }
+
+  // Keep only one decoder open while capturing the stills for visible cards.
+  const video=previewVideo();
+  function finish(frame) {
+    if(stillJob?.video!==video) return;
+    cancelStill();
+    stillObserver.unobserve(preview);
+    if(frame) {
+      showStill(preview,frame);
+      stillCache.set(url,frame);
+      if(stillCache.size>48) stillCache.delete(stillCache.keys().next().value);
+    } else failedStills.add(preview);
+    nextStill();
+  }
+  video.addEventListener('seeked',()=>{
+    if(stillJob?.video!==video || !video.videoWidth || !video.videoHeight) return;
+    const canvas=document.createElement('canvas');
+    const portrait=video.videoHeight>video.videoWidth;
+    canvas.width=320;
+    canvas.height=portrait ? 400 : 200;
+    const scale=Math.max(canvas.width/video.videoWidth,canvas.height/video.videoHeight);
+    const width=video.videoWidth*scale, height=video.videoHeight*scale;
+    try {
+      canvas.getContext('2d').drawImage(video,(canvas.width-width)/2,(canvas.height-height)*.36,width,height);
+      finish({src:canvas.toDataURL('image/jpeg',.82),portrait});
+    } catch { finish(); }
+  },{once:true});
+  video.addEventListener('error',()=>finish(),{once:true});
+  stillJob={preview,video,timeout:setTimeout(()=>finish(),5000)};
+  video.src=url;
+}
+function syncPreviewMotion() {
+  const preview=!document.hidden && !reducedMotion.matches && !navigator.connection?.saveData
+    ? hoveredPreview || focusedPreview : undefined;
+  if(preview===selectedPreview) return;
+  stopMotion?.();
+  selectedPreview=preview;
+  if(!preview) return;
+
+  let video, deadline, playback;
+  const start=setTimeout(()=>{
+    if(!preview.isConnected) return;
+    video=previewVideo();
+    video.className='video-preview-motion';
+    video.hidden=true;
+    const frameCount=6;
+    let frame=0, step;
+    // Sample a few frames without asking the browser to buffer normal playback.
+    video.addEventListener('seeked',()=>{
+      if(stopMotion!==stop) return;
+      if(frame===0) {
+        preview.toggleAttribute('data-portrait',video.videoHeight>video.videoWidth);
+        video.hidden=false;
+        preview.dataset.moving='';
+        step=Math.min(1.35,Math.max(0,video.duration-video.currentTime-.05))/(frameCount-1);
+      }
+      playback=setTimeout(()=>{
+        if(++frame===frameCount || !step) stop();
+        else video.currentTime+=step;
+      },200);
+    });
+    video.addEventListener('error',stop,{once:true});
+    deadline=setTimeout(stop,5500);
+    video.src=preview.dataset.videoPreview;
+    preview.append(video);
+  },180);
+  function stop() {
+    if(stopMotion!==stop) return;
+    stopMotion=undefined;
+    clearTimeout(start);
+    clearTimeout(deadline);
+    clearTimeout(playback);
+    delete preview.dataset.moving;
+    if(video) releasePreviewVideo(video);
+  }
+  stopMotion=stop;
+}
+function syncVideoPreviews() {
+  const scope=previewScope();
+  if(hoveredPreview && !scope.contains(hoveredPreview)) hoveredPreview=undefined;
+  if(focusedPreview && !scope.contains(focusedPreview)) focusedPreview=undefined;
+  syncPreviewMotion();
+
+  stillObserver.disconnect();
+  stillQueue.clear();
+  if(stillJob && (document.hidden || !scope.contains(stillJob.preview))) cancelStill();
+  if(document.hidden) return;
+  for(const preview of scope.querySelectorAll(previewSelector)) {
+    if('still' in preview.dataset || failedStills.has(preview)) continue;
+    const src=stillCache.get(preview.dataset.videoPreview);
+    if(src) showStill(preview,src);
+    else stillObserver.observe(preview);
+  }
+}
+function previewLink(target) {
+  return target instanceof Element ? target.closest('a') : null;
+}
+document.addEventListener('pointerover',event=>{
+  if(event.pointerType!=='mouse') return;
+  const link=previewLink(event.target);
+  if(!link || link.contains(event.relatedTarget)) return;
+  hoveredPreview=link.querySelector(previewSelector) || undefined;
+  syncPreviewMotion();
+});
+document.addEventListener('pointerout',event=>{
+  if(event.pointerType!=='mouse' || !hoveredPreview) return;
+  const link=hoveredPreview.parentElement;
+  if(!link.contains(event.target) || link.contains(event.relatedTarget)) return;
+  hoveredPreview=undefined;
+  syncPreviewMotion();
+});
+document.addEventListener('focusin',event=>{
+  const link=previewLink(event.target);
+  focusedPreview=link?.matches(':focus-visible') ? link.querySelector(previewSelector) || undefined : undefined;
+  syncPreviewMotion();
+});
+document.addEventListener('focusout',()=>{
+  focusedPreview=undefined;
+  syncPreviewMotion();
+});
+reducedMotion.addEventListener('change',syncPreviewMotion);
 dialog.addEventListener('close',()=>{
   dialog.classList.remove('viewer');
   dialog.onkeydown=null;
+  syncVideoPreviews();
   reloadIfIdle();
 });
 function playbackSettled(event){
@@ -407,10 +601,102 @@ function playbackSettled(event){
   if(!reloadIfIdle() && refreshAfterVideo) render(true);
 }
 for(const name of ['pause','ended','error']) $('#main').addEventListener(name,playbackSettled,true);
-function panel(title,body){$('#panel').innerHTML=`<div class="dialoghead"><h2 id="dialog-title">${title}</h2><button class="iconbtn" aria-label="Закрыть" id="dismiss">${ico('close')}</button></div>${body}`;if(!dialog.open)dialog.showModal();$('#dismiss').onclick=()=>dialog.close();}
+function panel(title,body){$('#panel').innerHTML=`<div class="dialoghead"><h2 id="dialog-title">${title}</h2><button class="iconbtn" aria-label="Закрыть" id="dismiss">${ico('close')}</button></div>${body}`;if(!dialog.open)dialog.showModal();$('#dismiss').onclick=()=>dialog.close();syncVideoPreviews();}
+
+let updateInfo, updateTimer, updateRequest=0, updateError='';
+let updateSubmitting=false, updateDisconnected=false, updateUnconfirmed=false;
+const updateButton=$('#site-update');
+updateButton.innerHTML=ico('refresh',15)+'<span>Обновить с GitHub</span>';
+const updateRunning=()=>['queued','running'].includes(updateInfo?.status.state);
+function updateMessage() {
+  if(updateSubmitting) return 'Отправляем запрос на обновление…';
+  if(updateDisconnected) return 'Соединение прервалось. Проверяем состояние обновления…';
+  switch(updateInfo?.status.state) {
+    case 'queued': return 'Запрос принят. Ожидаем запуска установщика…';
+    case 'running': return 'Сайт обновляется. Соединение может ненадолго прерваться.';
+    case 'failed': return updateInfo.available ? 'Обновление завершилось с ошибкой. Можно запустить его повторно.'
+      : 'Обновление завершилось с ошибкой. Повторный запуск сейчас недоступен.';
+    case 'succeeded': return updateInfo.status.result==='already-current'
+      ? 'На сайте уже установлена актуальная версия.' : 'Сайт обновлён.';
+    default: return updateInfo?.available ? '' : 'Обновление с сайта сейчас недоступно.';
+  }
+}
+function renderUpdateStatus() {
+  updateButton.hidden=!updateInfo?.allowed;
+  if(!$('#update-state')) return;
+  const version=updateInfo?.currentVersion || (updateInfo?.status.state==='succeeded' && updateInfo.status.version);
+  const text=[
+    ['#update-version',version ? `Текущая версия · ${version.slice(0,7)}` : ''],
+    ['#update-state',updateMessage()],
+    ['#update-error',updateError]
+  ];
+  for(const [selector,value] of text) {
+    const element=$(selector);
+    if(element.textContent!==value) element.textContent=value;
+  }
+  $('#update-confirm').disabled=!updateInfo?.allowed || !updateInfo?.available || updateSubmitting || updateDisconnected || updateRunning();
+}
+function resetUpdate() {
+  updateRequest++;
+  clearTimeout(updateTimer);
+  updateInfo=undefined;
+  updateError='';
+  updateSubmitting=updateDisconnected=updateUnconfirmed=false;
+  renderUpdateStatus();
+}
+async function refreshUpdate() {
+  if(updateSubmitting) return;
+  const request=++updateRequest;
+  clearTimeout(updateTimer);
+  try {
+    const info=await api('/api/update',undefined,{useModel:false});
+    if(request!==updateRequest) return;
+    if(updateUnconfirmed && info.status.state===updateInfo?.status.state && info.status.updatedAt===updateInfo.status.updatedAt) {
+      updateError='Сервер не подтвердил запуск. Можно отправить запрос повторно.';
+    }
+    updateInfo=info;
+    updateUnconfirmed=updateDisconnected=false;
+  } catch {
+    if(request!==updateRequest || !updateInfo?.allowed) return;
+    updateDisconnected=true;
+  }
+  renderUpdateStatus();
+  if(updateRunning() || updateUnconfirmed || (dialog.open && $('#update-state'))) {
+    updateTimer=setTimeout(refreshUpdate,1800);
+  }
+}
+async function submitUpdate() {
+  if($('#update-confirm').disabled) return;
+  const request=++updateRequest;
+  clearTimeout(updateTimer);
+  updateSubmitting=true;
+  updateError='';
+  renderUpdateStatus();
+  try {
+    const info=await api('/api/update',{confirm:true},{useModel:false});
+    if(request!==updateRequest) return;
+    updateInfo=info;
+  } catch(error) {
+    if(request!==updateRequest) return;
+    if(error.status) updateError=error.message;
+    else updateUnconfirmed=updateDisconnected=true;
+  }
+  updateSubmitting=false;
+  renderUpdateStatus();
+  refreshUpdate();
+}
+updateButton.onclick=()=>{
+  if(dialog.open || !updateInfo?.allowed) return;
+  updateError='';
+  panel('Обновить с GitHub',`<div class="site-update"><p>Сайт запустит установщик из актуальной версии на GitHub. Во время перезапуска соединение может ненадолго прерваться.</p><p id="update-version"></p><p id="update-state" role="status"></p><p id="update-error" role="alert"></p><div class="formfoot"><button class="primary" id="update-confirm" type="button">Запустить обновление</button></div></div>`);
+  $('#update-confirm').onclick=submitUpdate;
+  renderUpdateStatus();
+  refreshUpdate();
+};
+
 function search(){
  panel('Поиск материалов',`<input id="query" aria-label="Название или текст материала" type="search" placeholder="Название или текст материала"><div id="results"></div>`);
- const input=$('#query');function update(){const term=input.value.trim().toLocaleLowerCase();const found=items.filter(i=>(i.title+' '+i.body).toLocaleLowerCase().includes(term));$('#results').innerHTML=found.length?cards(found):'<p>Ничего не найдено.</p>';}
+ const input=$('#query');function update(){const term=input.value.trim().toLocaleLowerCase();const found=items.filter(i=>(i.title+' '+i.body).toLocaleLowerCase().includes(term));$('#results').innerHTML=found.length?cards(found):'<p>Ничего не найдено.</p>';syncVideoPreviews();}
  input.oninput=update;update();input.focus();$('#results').onclick=e=>{if(e.target.closest('a'))dialog.close();};
 }
 function submit(handler,afterSave){
@@ -553,8 +839,12 @@ $('#logout').onclick=async ()=>{
   catch(error) { notice(error.message); }
 };
 dialog.onclick=e=>{if(e.target===dialog)dialog.close();};
-window.addEventListener('online',refreshLive);
+window.addEventListener('online',()=>{
+  if(!$('.masthead').hidden) refreshUpdate();
+  refreshLive();
+});
 document.addEventListener('visibilitychange',()=>{
+  syncVideoPreviews();
   if(document.visibilityState==='visible' && !reloadIfIdle()) refreshLive();
 });
 window.addEventListener('hashchange',async ()=>{

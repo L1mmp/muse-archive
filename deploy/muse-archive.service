@@ -6,6 +6,7 @@ After=network.target
 User=muse-archive
 Group=muse-archive
 WorkingDirectory=/opt/muse-archive
+Environment=MUSE_UPDATE_DIR=/var/lib/muse-archive-update
 EnvironmentFile=/etc/muse-archive.env
 ExecStart=/opt/muse-archive/bin/node --max-old-space-size=256 /opt/muse-archive/server.js
 Restart=on-failure
@@ -16,6 +17,7 @@ UMask=0077
 NoNewPrivileges=true
 ProtectSystem=strict
 ProtectHome=true
+ReadWritePaths=/var/lib/muse-archive-update/inbox
 Nice=5
 CPUWeight=25
 IOWeight=25
