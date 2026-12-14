@@ -14,6 +14,10 @@ if (publicUrl && (publicUrl.protocol !== 'https:' || publicUrl.href !== publicUr
 }
 const auth = createAuth(!!publicUrl);
 let uploadInProgress = false;
+const videoLimit = 64 * 1024 * 1024;
+const archiveInstance = randomUUID();
+let archiveRevision = 0;
+const eventClients = new Set();
 const folders = { photo: 'master-photos', lore: 'lore', prompt: 'master-spec/prompts', set: 'photosets', post: 'posts', idea: 'ideas', video: 'videos' };
 const modelsDir = path.join(vault, 'models');
 const specFile = base => path.join(base, 'master-spec', 'model.json');
@@ -30,7 +34,7 @@ function modelDirectory(id) {
 function initializeFolders(base) {
   for (const kind of Object.keys(folders)) fs.mkdirSync(folder(base, kind), { recursive: true });
 }
-const mime = { '.woff2': 'font/woff2', '.txt': 'text/plain', '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp', '.css': 'text/css', '.js': 'text/javascript', '.html': 'text/html' };
+const mime = { '.woff2': 'font/woff2', '.txt': 'text/plain', '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp', '.mp4': 'video/mp4', '.css': 'text/css', '.js': 'text/javascript', '.html': 'text/html' };
 const fail = (status, message) => { throw Object.assign(new Error(message), { status }); };
 function write(file, value) {
   const tmp = file + '.' + randomUUID() + '.tmp';
@@ -67,11 +71,12 @@ function readEntries(base) {
   });
 }
 function clearStaging(base) {
-  const uploads = linkedUploads(base);
-  if (!fs.existsSync(uploads)) return;
-  for (const name of fs.readdirSync(uploads)) {
-    if (name.startsWith('.stage-') && uuid.test(name.slice(7))) {
-      fs.rmSync(path.join(uploads, name), { recursive: true, force: true });
+  for (const uploads of [linkedUploads(base), folder(base, 'video')]) {
+    if (!fs.existsSync(uploads)) continue;
+    for (const name of fs.readdirSync(uploads)) {
+      if (name.startsWith('.stage-') && uuid.test(name.slice(7))) {
+        fs.rmSync(path.join(uploads, name), { recursive: true, force: true });
+      }
     }
   }
 }
@@ -173,7 +178,167 @@ function save(base, data, entry, items) {
   }
   return item;
 }
-http.createServer({ requestTimeout: 120000 }, async (req, res) => {
+
+const archiveEvent = () => `data: ${archiveInstance}:${archiveRevision}\n\n`;
+function sendEvent(client, message) {
+  try {
+    if (!auth.hasSession(client.req)) return client.res.end();
+    if (client.res.write(message)) return;
+  } catch { /* The other subscribers can still receive the event. */ }
+  client.res.destroy();
+}
+function notifyArchiveChanged() {
+  archiveRevision++;
+  const message = archiveEvent();
+  for (const client of eventClients) sendEvent(client, message);
+}
+function subscribe(req, res) {
+  res.writeHead(200, {
+    'Content-Type': 'text/event-stream; charset=utf-8',
+    'Cache-Control': 'no-store, no-transform',
+    'X-Accel-Buffering': 'no'
+  });
+  const client = { req, res };
+  eventClients.add(client);
+  res.once('close', () => eventClients.delete(client));
+  sendEvent(client, archiveEvent());
+}
+setInterval(() => {
+  for (const client of eventClients) sendEvent(client, ': keepalive\n\n');
+}, 15000).unref();
+
+async function isMp4(file, bytes) {
+  const buffer = Buffer.alloc(64 * 1024);
+  let offset = 0;
+  let bufferStart = 0, bufferEnd = 0;
+  let fileType = false, movie = false, media = false;
+  while (offset + 8 <= bytes) {
+    if (offset + 24 > bufferEnd) {
+      const { bytesRead } = await file.read(buffer, 0, buffer.length, offset);
+      bufferStart = offset;
+      bufferEnd = offset + bytesRead;
+    }
+    if (offset + 8 > bufferEnd) return false;
+    const position = offset - bufferStart;
+    let size = buffer.readUInt32BE(position);
+    const headerSize = size === 1 ? 16 : 8;
+    if (headerSize === 16) {
+      if (offset + 16 > bufferEnd) return false;
+      size = Number(buffer.readBigUInt64BE(position + 8));
+    } else if (size === 0) {
+      size = bytes - offset;
+    }
+    if (size < headerSize || offset + size > bytes) return false;
+    const type = buffer.toString('latin1', position + 4, position + 8);
+    if (type === 'ftyp') {
+      const brand = buffer.toString('latin1', position + headerSize, position + headerSize + 4);
+      if (size < headerSize + 8 || size % 4 !== 0 || !/^[\x20-\x7e]{4}$/.test(brand) ||
+          /^(qt  |avif|avis|heic|heix|mif1|msf1)$/.test(brand)) return false;
+      fileType = true;
+    }
+    if (type === 'moov' && size > headerSize) movie = true;
+    if (type === 'mdat' && size > headerSize) media = true;
+    if (fileType && movie && media) return true;
+    offset += size;
+  }
+  return false;
+}
+
+async function receiveVideo(req, filename) {
+  if (Number(req.headers['content-length']) > videoLimit) fail(413, 'Максимальный размер видео — 64 МиБ.');
+  const file = await fs.promises.open(filename, 'wx+', 0o600);
+  try {
+    let bytes = 0;
+    for await (const chunk of req.iterator({ destroyOnReturn: false })) {
+      bytes += chunk.length;
+      if (bytes > videoLimit) fail(413, 'Максимальный размер видео — 64 МиБ.');
+      await file.writeFile(chunk);
+    }
+    if (!await isMp4(file, bytes)) fail(400, 'Файл не соответствует формату MP4.');
+  } finally {
+    await file.close();
+  }
+}
+
+async function saveVideo(req, base, titleParam, itemId) {
+  const entry = itemId === null ? undefined : readEntries(base).find(({ item }) => item.id === itemId && item.kind === 'video');
+  if (itemId !== null && !entry) fail(404, 'Видео не найдено.');
+  const existing = entry?.item;
+  const title = titleParam === null && existing ? existing.title : str(titleParam ?? '', 160);
+  if (!title) fail(400, 'Добавьте название.');
+  const dir = folder(base, 'video');
+  const stage = path.join(dir, '.stage-' + randomUUID());
+  const name = randomUUID() + '.mp4';
+  fs.mkdirSync(stage);
+  try {
+    const uploaded = path.join(stage, name);
+    await receiveVideo(req, uploaded);
+    const item = {
+      ...(existing ?? { kind: 'video', id: randomUUID(), body: '', url: '', links: [] }),
+      title, file: name, updated: new Date().toISOString()
+    };
+    if (!entry) {
+      write(path.join(stage, 'item.json'), item);
+      fs.renameSync(stage, path.join(dir, item.id));
+      return item;
+    }
+    const replacement = path.join(entry.dir, name);
+    fs.renameSync(uploaded, replacement);
+    try { write(path.join(entry.dir, 'item.json'), item); }
+    catch (error) {
+      fs.rmSync(replacement, { force: true });
+      throw error;
+    }
+    if (existing.file?.endsWith('.mp4') && uuid.test(existing.file.slice(0, -4))) {
+      await fs.promises.rm(path.join(entry.dir, existing.file), { force: true }).catch(console.warn);
+    }
+    return item;
+  } finally {
+    await fs.promises.rm(stage, { recursive: true, force: true }).catch(console.warn);
+  }
+}
+
+function videoRange(header, size) {
+  if (!/^bytes=/i.test(header ?? '') || header.includes(',')) return undefined;
+  const match = /^bytes=(\d*)-(\d*)$/i.exec(header);
+  if (!match || (!match[1] && !match[2]) || size === 0) return null;
+  const start = match[1] ? Number(match[1]) : Math.max(0, size - Number(match[2]));
+  const end = match[1] && match[2] ? Math.min(Number(match[2]), size - 1) : size - 1;
+  return start <= end ? { start, end } : null;
+}
+
+function streamVideo(req, res, file) {
+  let fd = fs.openSync(file, 'r');
+  try {
+    const info = fs.fstatSync(fd);
+    const size = info.size;
+    const etag = '"' + info.ino.toString(16) + '-' + size.toString(16) + '-' + info.mtimeMs.toString(16) + '"';
+    const range = req.method === 'GET' && (!req.headers['if-range'] || req.headers['if-range'] === etag)
+      ? videoRange(req.headers.range, size) : undefined;
+    res.setHeader('Accept-Ranges', 'bytes');
+    res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
+    res.setHeader('ETag', etag);
+    if (range === null) {
+      res.writeHead(416, { 'Content-Range': `bytes */${size}`, 'Content-Length': 0 });
+      return res.end();
+    }
+    if (range) res.setHeader('Content-Range', `bytes ${range.start}-${range.end}/${size}`);
+    res.writeHead(range ? 206 : 200, {
+      'Content-Type': mime['.mp4'],
+      'Content-Length': range ? range.end - range.start + 1 : size
+    });
+    if (req.method === 'HEAD') return res.end();
+    const stream = fs.createReadStream(file, { fd, ...range });
+    fd = undefined; // The stream owns the open file descriptor.
+    stream.on('error', () => res.destroy());
+    res.once('close', () => stream.destroy());
+    return stream.pipe(res);
+  } finally {
+    if (fd !== undefined) fs.closeSync(fd);
+  }
+}
+
+const server = http.createServer({ requestTimeout: 120000 }, async (req, res) => {
   function reply(status, value) { res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' }); res.end(JSON.stringify(value)); }
   res.setHeader('Cache-Control', 'no-store');
   res.setHeader('X-Content-Type-Options', 'nosniff');
@@ -188,7 +353,11 @@ http.createServer({ requestTimeout: 120000 }, async (req, res) => {
     const modelId = url.searchParams.get('model') ?? 'default';
     const archiveRoute = route.startsWith('/image/') || (route.startsWith('/api/') && !route.startsWith('/api/auth/'));
     if (archiveRoute && !auth.hasSession(req)) fail(401, 'Войдите в архив.');
-    if (req.method === 'GET') {
+    if (req.method === 'GET' || (req.method === 'HEAD' && route.startsWith('/image/'))) {
+      if (route === '/api/events') {
+        if (req.headers.origin && req.headers.origin !== origin) fail(403, 'Запрос отклонён.');
+        return subscribe(req, res);
+      }
       if (route === '/api/models') return reply(200, listModels());
       if (route === '/api/vault') {
         const base = modelDirectory(modelId);
@@ -207,11 +376,17 @@ http.createServer({ requestTimeout: 120000 }, async (req, res) => {
         }
       }
       if (!file || !fs.existsSync(file)) fail(404, 'Материал не найден.');
-      res.writeHead(200, { 'Content-Type': mime[path.extname(file).toLowerCase()] });
+      const ext = path.extname(file).toLowerCase();
+      if (ext === '.mp4') return streamVideo(req, res, file);
+      res.writeHead(200, { 'Content-Type': mime[ext] });
+      if (req.method === 'HEAD') return res.end();
       return fs.createReadStream(file).on('error', () => res.destroy()).pipe(res);
     }
-    if (req.method !== 'POST' || req.headers['content-type']?.split(';')[0] !== 'application/json' ||
-        (req.headers.origin && req.headers.origin !== origin)) fail(403, 'Запрос отклонён.');
+    const videoRoute = route === '/api/videos';
+    const contentType = req.headers['content-type']?.split(';')[0];
+    if (req.method !== 'POST' || (req.headers.origin && req.headers.origin !== origin) ||
+        (!videoRoute && contentType !== 'application/json')) fail(403, 'Запрос отклонён.');
+    if (videoRoute && contentType !== 'video/mp4') fail(415, 'Выберите файл MP4.');
     if (route === '/api/auth/login') {
       const result = auth.login(await json(req, 8192));
       if (result.cookie) {
@@ -226,13 +401,19 @@ http.createServer({ requestTimeout: 120000 }, async (req, res) => {
       return reply(200, { ok: true });
     }
     const itemRoute = route === '/api/items' || route.startsWith('/api/items/');
-    if (!itemRoute && route !== '/api/model' && route !== '/api/models') fail(404, 'Материал не найден.');
-    if (itemRoute) {
+    if (!itemRoute && !videoRoute && route !== '/api/model' && route !== '/api/models') fail(404, 'Материал не найден.');
+    if (itemRoute || videoRoute) {
       if (uploadInProgress) {
         res.setHeader('Retry-After', '5');
         fail(503, 'Архив обрабатывает другую загрузку. Попробуйте ещё раз через несколько секунд.');
       }
       uploadInProgress = holdsUploadSlot = true;
+    }
+    if (videoRoute) {
+      const itemId = url.searchParams.get('item');
+      const item = await saveVideo(req, modelDirectory(modelId), url.searchParams.get('title'), itemId);
+      notifyArchiveChanged();
+      return reply(itemId === null ? 201 : 200, item);
     }
     const data = await json(req, itemRoute ? undefined : 512 * 1024);
     if (!data || typeof data !== 'object' || Array.isArray(data)) fail(400, 'Проверьте данные запроса.');
@@ -244,16 +425,28 @@ http.createServer({ requestTimeout: 120000 }, async (req, res) => {
         const base = path.join(modelsDir, id);
         initializeFolders(base);
         write(specFile(base), { name, body });
+        notifyArchiveChanged();
         return reply(201, { id, name, body });
       }
       write(specFile(modelDirectory(modelId)), { name, body });
+      notifyArchiveChanged();
       return reply(200, { name, body });
     }
     const base = modelDirectory(modelId);
     const entries = readEntries(base);
     const existing = entries.find(entry => route === '/api/items/' + entry.item.id);
     if (!existing && route !== '/api/items') fail(404, 'Материал не найден.');
-    reply(existing ? 200 : 201, save(base, data, existing, entries.map(entry => entry.item)));
-  } catch (error) { reply(error.status || 500, { error: error.status ? error.message : 'Не удалось прочитать или сохранить архив.' }); }
+    const item = save(base, data, existing, entries.map(entry => entry.item));
+    notifyArchiveChanged();
+    reply(existing ? 200 : 201, item);
+  } catch (error) {
+    if (!req.complete) {
+      res.setHeader('Connection', 'close');
+      req.resume();
+    }
+    if (!res.headersSent) reply(error.status || 500, { error: error.status ? error.message : 'Не удалось прочитать или сохранить архив.' });
+    else res.destroy();
+  }
   finally { if (holdsUploadSlot) uploadInProgress = false; }
-}).listen(port, '127.0.0.1', () => console.log('Muse Archive — http://127.0.0.1:' + port));
+});
+server.listen(port, '127.0.0.1', () => console.log('Muse Archive — http://127.0.0.1:' + server.address().port));

@@ -11,7 +11,8 @@ set -euo pipefail
 
 source_dir=$(mktemp -d)
 trap 'rm -rf -- "$source_dir"' EXIT
-sed '1,/^__MUSE_ARCHIVE_PAYLOAD__$/d' "$0" | base64 --decode | tar -xz -C "$source_dir"
+sed '1,/^__MUSE_ARCHIVE_PAYLOAD__$/d' "$0" | base64 --decode |
+  tar -xzf - --no-same-owner --no-same-permissions -C "$source_dir"
 bash "$source_dir/install.sh" "$@"
 exit 0
 __MUSE_ARCHIVE_PAYLOAD__

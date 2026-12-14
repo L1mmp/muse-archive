@@ -138,8 +138,10 @@ h2 { font-size: 19px; letter-spacing: -.035em; font-weight: 600; line-height: 1.
 .detail-head { justify-content: flex-start; flex-wrap: wrap }
 .detail-head #edit { margin-left: auto }
 .detail h1 { margin: 18px 0 }
+.detail-actions { display: flex; flex-wrap: wrap; gap: 8px }
 .bodytext { white-space: pre-wrap; overflow-wrap: anywhere; margin: 18px 0 24px; color: light-dark(#43434b,#c1c1c1) }
 .full-image { max-width: 100%; max-height: 520px; display: block }
+#item-video { display: block; width: min(100%,880px); max-height: min(70dvh,620px); background: #000; border-radius: 5px }
 .back { display: inline-block; margin-bottom: 15px; color: var(--secondary-text); font-size: 13px }
 dialog { background: var(--raised); color: inherit; border: 1px solid var(--hover); border-radius: 9px; padding: 24px; width: min(510px,94vw); max-height: 90dvh }
 dialog::backdrop { background: #000b; backdrop-filter: blur(3px) }
@@ -153,6 +155,7 @@ legend,.check { font-size: 13px }
 .check small { color: var(--muted) }
 input[type=checkbox] { accent-color: var(--text) }
 .formfoot { display: flex; justify-content: flex-end; margin-top: 16px }
+#video-progress progress { width: 100%; accent-color: var(--iris) }
 #error { color: light-dark(#994200,#ffad54); font-size: 13px }
 #results { margin-top: 12px }
 #toast { position: fixed; bottom: 20px; right: 20px; background: light-dark(#fff,#151515); border: 1px solid var(--hover); padding: 10px 15px; border-radius: 6px; opacity: 0; pointer-events: none; z-index: 6 }

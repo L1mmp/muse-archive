@@ -36,7 +36,7 @@ if [[ -f $source_dir/deploy/ubuntu.sh ]]; then
 fi
 
 missing=()
-for package in git ca-certificates curl gpg xz-utils iproute2; do
+for package in git ca-certificates; do
   if [[ $(dpkg-query -W -f='${db:Status-Status}' "$package" 2>/dev/null || true) != installed ]]; then
     missing+=("$package")
   fi

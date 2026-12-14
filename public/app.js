@@ -21,7 +21,10 @@ const ico = (name, size=18) => `<svg aria-hidden="true" width="${size}" height="
 const types = {
  photo:['Мастер-фото','Мастер-фото'],lore:['Лор модели','Лор'],prompt:['Мастер-промпты','Промпт'],set:['Фотосеты','Фотосет'],post:['Посты','Пост'],idea:['Идеи','Идея'],video:['Видео','Видео']
 };
-let items=[], model={}, zoom=1, activeKind='photo', timer, resize;
+let items=[], model={}, zoom=1, timer, resize;
+let authGeneration=0, loadQueue=Promise.resolve(), catalogueRequest=0;
+let events, serverRevision, pollTimer, refreshRequested=false, refreshing=false, refreshFailed=false;
+let reloadPending=false, saving=0, refreshAfterVideo=false;
 const route = () => location.hash.slice(1) || 'overview';
 const modelId = new URLSearchParams(location.search).get('model') ?? 'default';
 function modelUrl(path, id=modelId) {
@@ -30,22 +33,89 @@ function modelUrl(path, id=modelId) {
   return url.pathname + url.search + url.hash;
 }
 const imageUrl = (i,id=modelId) => modelUrl('/image/'+encodeURIComponent(i.id)+'?v='+encodeURIComponent(i.updated),id);
+const hasVideoFile = i => i.kind==='video' && /\.mp4$/i.test(i.file || '');
+const videoUrl = i => modelUrl('/image/'+encodeURIComponent(i.id)+'/'+encodeURIComponent(i.file));
 const cover = () => items.find(i=>i.kind==='photo'&&i.file);
 const badge = (kind,size=16) => `<i class="type-icon">${ico(kind,size)}</i>`;
 function notice(msg){$('#toast').textContent=msg;$('#toast').classList.add('on');clearTimeout(timer);timer=setTimeout(()=>$('#toast').classList.remove('on'),2600);}
-async function api(url,data){
-  const res=await fetch(modelUrl(url),data?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)}:{});
-  const result=await res.json();
-  if(res.status===401 && !url.startsWith('/api/auth/')) showLogin();
-  if(!res.ok) throw Object.assign(Error(result.error),{status:res.status});
+function apiResult(status,result,url,generation){
+  if(status===401 && generation===authGeneration && !url.startsWith('/api/auth/')) showLogin();
+  if(status<200 || status>=300 || !result) throw Object.assign(Error(result?.error || 'Архив не ответил на запрос.'),{status});
   return result;
 }
-async function load(){
-  ({items,model}=await api('/api/vault'));
-  $('.masthead').hidden=false;
-  render();
+async function api(url,data){
+  const generation=authGeneration;
+  const res=await fetch(modelUrl(url),data?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)}:{});
+  return apiResult(res.status,await res.json().catch(()=>null),url,generation);
+}
+function load(live=false){
+  const generation=authGeneration;
+  const task=loadQueue.catch(()=>{}).then(async ()=>{
+    if(generation!==authGeneration) return;
+    const snapshot=await api('/api/vault');
+    if(generation!==authGeneration) return;
+    const initial=$('.masthead').hidden;
+    const changed=JSON.stringify(snapshot.items)!==JSON.stringify(items) ||
+      JSON.stringify(snapshot.model)!==JSON.stringify(model);
+    ({items,model}=snapshot);
+    $('.masthead').hidden=false;
+    if(initial || changed || !live) render(!initial);
+    else if(route()==='models') catalogue();
+    if(changed) $('#query')?.dispatchEvent(new Event('input'));
+    if(initial) connectEvents();
+    pollTimer ??= setInterval(()=>{
+      if(!events || events.readyState!==EventSource.OPEN || !serverRevision) {
+        connectEvents();
+        refreshLive();
+      }else if(refreshFailed) refreshLive();
+    },15000);
+  });
+  loadQueue=task;
+  return task;
+}
+async function refreshLive(){
+  if($('.masthead').hidden) return;
+  refreshRequested=true;
+  if(refreshing) return;
+  refreshing=true;
+  try {
+    while(refreshRequested){
+      refreshRequested=false;
+      try {
+        await load(true);
+        refreshFailed=false;
+      } catch {
+        refreshFailed=!$('.masthead').hidden;
+      }
+    }
+  } finally { refreshing=false; }
+}
+const isPlaying = video => video && !video.paused && !video.ended && !video.error;
+function reloadIfIdle(){
+  if(!reloadPending || dialog.open || saving || isPlaying($('#item-video'))) return false;
+  reloadPending=false;
+  location.reload();
+  return true;
+}
+function connectEvents(){
+  if(!globalThis.EventSource || (events && events.readyState!==EventSource.CLOSED)) return;
+  const source=new EventSource('/api/events');
+  events=source;
+  source.onmessage=({data})=>{
+    if(events!==source || data===serverRevision) return;
+    const previousInstance=serverRevision?.split(':')[0];
+    if(previousInstance && previousInstance!==data.split(':')[0]) reloadPending=true;
+    serverRevision=data;
+    if(!reloadIfIdle()) refreshLive();
+  };
 }
 function showLogin(){
+  authGeneration++;
+  events?.close();
+  events=serverRevision=undefined;
+  clearInterval(pollTimer);
+  pollTimer=undefined;
+  refreshRequested=reloadPending=refreshAfterVideo=refreshFailed=false;
   dialog.close();
   $('.masthead').hidden=true;
   $('#avatar').replaceChildren();
@@ -96,10 +166,12 @@ function createModel() {
 }
 async function catalogue() {
   const container = $('#model-list');
+  if(!container) return;
+  const request = ++catalogueRequest;
   $('#new-model').onclick = createModel;
   try {
     const models = await api('/api/models');
-    if (!container.isConnected) return;
+    if (!container.isConnected || request!==catalogueRequest) return;
     models.sort((a,b)=>Number(b.id===modelId)-Number(a.id===modelId) || a.name.localeCompare(b.name,'ru'));
     const input = $('#model-search');
     function filter() {
@@ -113,7 +185,7 @@ async function catalogue() {
     input.oninput = filter;
     filter();
   } catch(error) {
-    container.textContent = error.message;
+    if(container.isConnected && request===catalogueRequest && !container.hasChildNodes()) container.textContent=error.message;
   }
 }
 function folders(active='') {
@@ -149,7 +221,7 @@ function cards(list) {
     const photos = i.kind === 'set' ? frames(i) : [];
     const preview = photos.length
       ? `<span class="filmstrip">${photos.slice(0,3).map(p=>`<img src="${h(p.url)}" loading="lazy" alt="">`).join('')}</span>`
-      : i.file ? `<img src="${imageUrl(i)}" alt="">` : badge(i.kind,22);
+      : i.file && !hasVideoFile(i) ? `<img src="${imageUrl(i)}" alt="">` : badge(i.kind,22);
     const subtitle = types[i.kind][1] + (i.kind === 'set' ? ' · '+photos.length+' фото' : '');
     return `<a class="card" data-kind="${i.kind}" href="#item/${i.id}">${preview}<span><small>${subtitle}</small><b>${h(i.title)}</b></span>${ico('right',14)}</a>`;
   });
@@ -171,7 +243,8 @@ const guideSteps = [
   ['reels','Reels','Загрузи выбранный кадр в Higgsfield, опиши движение модели или камеры и сгенерируй вертикальный ролик.','Higgsfield','https://higgsfield.ai/ai-video'],
   ['wan','Пикантный контент','Открой WAN 3.0, выбери изображение или видео и задай образ, позу и настроение сцены.','WAN 3.0','https://wan3.io/ru/create']
 ];
-function guide() {
+function guide(live=false) {
+  const promptOpen=live && $('.guide-content details')?.open;
   const key = 'muse-guide:'+modelId;
   let state = {};
   try { state = JSON.parse(localStorage.getItem(key)) || {}; } catch {}
@@ -200,7 +273,7 @@ function guide() {
     <div class="guide-assets"><section class="box"><div class="panelhead"><h2>Референс</h2></div><div class="guide-content">
     ${ref?`<select id="guide-ref" aria-label="Референс">${options(refs,ref.id)}</select><img class="guide-photo" src="${h(ref.url)}" alt="${h(ref.title)}"><a class="secondary" href="${h(ref.url)}" download="${h(ref.file)}">Скачать референс</a>`:'<a class="secondary" href="#folder/photo">Добавить мастер-фото</a>'}
     </div></section><section class="box"><div class="panelhead"><h2>Мастер-промпт карусели</h2></div><div class="guide-content">
-    ${prompts.length?`<select id="guide-prompt" aria-label="Мастер-промпт">${prompt?'':'<option value="">Выбери промпт из архива</option>'}${options(prompts,prompt?.id)}</select>${prompt?`<details><summary>Посмотреть текст</summary><p class="bodytext">${h(prompt.body)}</p></details><button class="secondary" id="guide-copy">${ico('copy',14)}Скопировать промпт</button>`:''}`:'<a class="secondary" href="#folder/prompt">Добавить мастер-промпт</a>'}
+    ${prompts.length?`<select id="guide-prompt" aria-label="Мастер-промпт">${prompt?'':'<option value="">Выбери промпт из архива</option>'}${options(prompts,prompt?.id)}</select>${prompt?`<details${promptOpen?' open':''}><summary>Посмотреть текст</summary><p class="bodytext">${h(prompt.body)}</p></details><button class="secondary" id="guide-copy">${ico('copy',14)}Скопировать промпт</button>`:''}`:'<a class="secondary" href="#folder/prompt">Добавить мастер-промпт</a>'}
     </div></section></div></div>`;
   $('#main').querySelectorAll('[data-step]').forEach(box=>box.onchange=()=>{
     state[box.dataset.step]=box.checked;
@@ -241,25 +314,61 @@ function showFrame(set,index) {
   };
   move(0);
 }
-function detail(i){
+function relatedItems(i){
  const linked=items.filter(j=>i.links.includes(j.id)||j.links.includes(i.id));
- return `<a class="back" href="#folder/${i.kind}">‹ &nbsp; ${types[i.kind][0]}</a><div class="detail" data-kind="${i.kind}"><div class="detail-head">${badge(i.kind)}<small>${types[i.kind][1]}</small>${editButton}${addButton()}</div><h1>${h(i.title)}</h1>${i.kind==='set'?galleryView(i):i.file?`<img class="full-image" src="${imageUrl(i)}" alt="${h(i.title)}">`:''}<p class="bodytext">${h(i.body)}</p>${i.kind==='prompt'?'<button class="secondary" id="copyPrompt">'+ico('copy',15)+'Копировать промпт</button>':''} ${i.url?`<a class="secondary" href="${h(i.url)}" target="_blank" rel="noopener noreferrer">Открыть источник ${ico('arrow',15)}</a>`:''} <button class="secondary" id="share">${ico('link',15)}Ссылка на материал</button></div>${heading('Связанные материалы')}${linked.length?cards(linked):'<p>Связей пока нет.</p>'}`;
+ return heading('Связанные материалы')+(linked.length?cards(linked):'<p>Связей пока нет.</p>');
 }
-function render(){
- resize?.disconnect();navigation();const r=route(), id=r.split('/')[1], i=items.find(n=>n.id===id);let html='', title='';
+function detailInfo(i){
+ const download=hasVideoFile(i)
+   ? `<a class="secondary" href="${videoUrl(i)}" download="${h(i.title.replace(/\.mp4$/i,'')+'.mp4')}">Скачать MP4</a>` : '';
+ return `<p class="bodytext">${h(i.body)}</p><div class="detail-actions">${i.kind==='prompt'?'<button class="secondary" id="copyPrompt">'+ico('copy',15)+'Копировать промпт</button>':''}${i.url?`<a class="secondary" href="${h(i.url)}" target="_blank" rel="noopener noreferrer">Открыть источник ${ico('arrow',15)}</a>`:''}${download}<button class="secondary" id="share">${ico('link',15)}Ссылка на материал</button></div>`;
+}
+function detailMedia(i){
+ if(i.kind==='set') return galleryView(i);
+ if(!i.file) return '';
+ if(hasVideoFile(i)) return `<video id="item-video" data-item="${h(i.id)}" data-file="${h(i.file)}" controls playsinline preload="metadata" src="${videoUrl(i)}" aria-label="${h(i.title)}"></video>`;
+ return `<img class="full-image" src="${imageUrl(i)}" alt="${h(i.title)}">`;
+}
+function detail(i){
+ return `<a class="back" href="#folder/${i.kind}">‹ &nbsp; ${types[i.kind][0]}</a><div class="detail" data-kind="${i.kind}"><div class="detail-head">${badge(i.kind)}<small>${types[i.kind][1]}</small>${editButton}${addButton()}</div><h1 id="item-title">${h(i.title)}</h1>${detailMedia(i)}<div id="item-info">${detailInfo(i)}</div></div><div id="item-related">${relatedItems(i)}</div>`;
+}
+function render(live=false){
+ resize?.disconnect();
+ navigation();
+ const r=route(), id=r.split('/')[1], i=items.find(n=>n.id===id);
+ const video=live && r.startsWith('item/') && $('#item-video');
+ const sameVideo=video && video.dataset.item===id && i?.kind==='video' && video.dataset.file===i.file;
+ if(live && r==='models' && $('#model-list')) { catalogue(); return; }
+ if(video && video.dataset.item===id && !sameVideo && isPlaying(video)){
+   refreshAfterVideo=true;
+   return;
+ }
+ refreshAfterVideo=false;
+ const previousView=live && r==='map' && $('#viewport');
+ const previousScroll=previousView && [previousView.scrollLeft,previousView.scrollTop];
+ let html='', title='';
  if(r==='models'){title='Модели';html=pageHead(title,`<button id="new-model" class="primary">${ico('plus',15)}Новая модель</button>`)+`<label class="catalog-search">${ico('search',16)}<input type="search" id="model-search" aria-label="Поиск моделей" placeholder="Найти модель по имени"></label><div class="model-list" id="model-list" aria-live="polite"></div>`;}
- else if(r==='guide'){document.title='Чеклист · Muse Archive';guide();return;}
+ else if(r==='guide'){document.title='Чеклист · Muse Archive';guide(live);return;}
  else if(r==='overview'){title='Обзор архива';html=overview();}
  else if(r==='map'){
  title='Карта модели';html=pageHead('Карта связей',addButton())+`<section class="graphsection"><div class="graphframe"><div class="graphinfo"><b></b> ${items.length+1} узлов</div><div id="viewport"><div id="paper"></div></div><div class="controls"><button id="minus" aria-label="Уменьшить">${ico('minus',15)}</button><span id="scale"></span><button id="plus" aria-label="Увеличить">${ico('plus',15)}</button><button id="fit" title="Вписать граф" aria-label="Вписать граф">${ico('fit',15)}</button></div></div></section>`;
  }else if(r==='spec'){title='Мастер-спека';html=`<div class="detail"><div class="detail-head">${ico('spec')}<small>Мастер-спека</small>${editButton}${addButton()}</div><h1>${h(model.name)}</h1><p class="bodytext">${h(model.body)}</p></div>${heading('Мастер-промпты')}${cards(items.filter(i=>i.kind==='prompt'))}${heading('Референсы и лор')}${cards(items.filter(i=>['photo','lore'].includes(i.kind)))}`;
- }else if(r.startsWith('item/')&&i){title=i.title;html=detail(i);}
+ }else if(r.startsWith('item/')&&i){title=i.title;if(!sameVideo)html=detail(i);}
  else if(r==='library'||(r.startsWith('folder/')&&types[id])){title=r==='library'?'Все материалы':types[id][0];html=pageHead(title,addButton())+`<div class="library-layout"><section>${cards(items.filter(i=>r==='library'||i.kind===id))}</section><section class="box"><div class="panelhead"><h2>Папки</h2><a href="#library">Все</a></div>${folders(id)}</section></div>`;}
  else {title='Материал не найден';html=heading(title)+'<a href="#map">К карте модели</a>';}
- document.title=title+' · Muse Archive';$('#main').innerHTML=html;
+ document.title=title+' · Muse Archive';
+ if(sameVideo){
+   $('#item-title').textContent=i.title;
+   video.setAttribute('aria-label',i.title);
+   $('#item-info').innerHTML=detailInfo(i);
+   $('#item-related').innerHTML=relatedItems(i);
+ }else $('#main').innerHTML=html;
  if($('#add'))$('#add').onclick=()=>editItem();
  if(r==='models')catalogue();
- if(r==='map')graph();
+ if(r==='map'){
+   graph();
+   if(previousScroll) $('#viewport').scrollTo(...previousScroll);
+ }
  if($('#edit'))$('#edit').onclick=()=>r==='spec'?editModel():editItem(i);
  if(i?.kind==='set' && $('.thumbnails')) $('.thumbnails').onclick=e=>{
    const button=e.target.closest('[data-frame]');
@@ -281,14 +390,23 @@ function graph(){
  const step=p.x<q.x?1:-1;const yoff=Math.abs(q.x-p.x)>490?-65:0;
  return `<path d="M${p.x+80*step} ${p.y} C${mid} ${p.y+yoff},${mid} ${q.y+yoff},${q.x-80*step} ${q.y}"/>`;}).join('');
  const p=cover();
- const nodes=items.map(i=>`<a class="node" data-kind="${i.kind}" href="#item/${i.id}" style="left:${pts[i.id].x}px;top:${pts[i.id].y}px">${i.file?`<img class="node-photo" src="${imageUrl(i)}" alt="">`:badge(i.kind,18)}<span><small>${types[i.kind][1]}</small><strong>${h(i.title)}</strong></span></a>`).join('');
+ const nodes=items.map(i=>`<a class="node" data-kind="${i.kind}" href="#item/${i.id}" style="left:${pts[i.id].x}px;top:${pts[i.id].y}px">${i.file && !hasVideoFile(i)?`<img class="node-photo" src="${imageUrl(i)}" alt="">`:badge(i.kind,18)}<span><small>${types[i.kind][1]}</small><strong>${h(i.title)}</strong></span></a>`).join('');
  const vp=$('#viewport'),paper=$('#paper');
  paper.innerHTML=`<div id="drawing" style="width:${width}px;height:${height}px"><svg class="edges" width="${width}" height="${height}">${lines}</svg><a class="modelnode" style="left:${pts.model.x}px;top:${pts.model.y}px" href="#spec">${p?`<img src="${imageUrl(p)}" alt="">`:ico('person')}<span><small>МОДЕЛЬ</small><strong>${h(model.name)}</strong></span></a>${nodes}</div>`;
  function size(){const scale=Math.max(.65,Math.min(vp.clientWidth/width,vp.clientHeight/height))*zoom;$('#drawing').style.transform=`scale(${scale})`;paper.style.width=width*scale+'px';paper.style.height=height*scale+'px';$('#scale').textContent=Math.round(zoom*100)+'%';}
  $('#plus').onclick=()=>{zoom=Math.min(2.4,zoom+.2);size();};$('#minus').onclick=()=>{zoom=Math.max(.6,zoom-.2);size();};$('#fit').onclick=()=>{zoom=Math.min(1,vp.clientWidth/(width*.65),vp.clientHeight/(height*.65));size();vp.scrollTo(0,0);};resize=new ResizeObserver(size);resize.observe(vp);size();
 }
 const dialog=$('#dialog');
-dialog.addEventListener('close',()=>{dialog.classList.remove('viewer');dialog.onkeydown=null;});
+dialog.addEventListener('close',()=>{
+  dialog.classList.remove('viewer');
+  dialog.onkeydown=null;
+  reloadIfIdle();
+});
+function playbackSettled(event){
+  if(event.target.id!=='item-video' || event.target!==$('#item-video')) return;
+  if(!reloadIfIdle() && refreshAfterVideo) render(true);
+}
+for(const name of ['pause','ended','error']) $('#main').addEventListener(name,playbackSettled,true);
 function panel(title,body){$('#panel').innerHTML=`<div class="dialoghead"><h2 id="dialog-title">${title}</h2><button class="iconbtn" aria-label="Закрыть" id="dismiss">${ico('close')}</button></div>${body}`;if(!dialog.open)dialog.showModal();$('#dismiss').onclick=()=>dialog.close();}
 function search(){
  panel('Поиск материалов',`<input id="query" aria-label="Название или текст материала" type="search" placeholder="Название или текст материала"><div id="results"></div>`);
@@ -300,14 +418,23 @@ function submit(handler,afterSave){
  form.onsubmit=async e=>{
    e.preventDefault();
    const button=form.querySelector('[type=submit]');
+    if(button.disabled) return;
+    const message=form.querySelector('#error');
+    message.textContent='';
    button.disabled=true;
+    saving++;
    try {
      const result=await handler(new FormData(form));
-     dialog.close();
-     if(afterSave)afterSave(result);
+      const current=dialog.open && form===$('#form');
+      if(current) dialog.close();
+      if(current && afterSave)afterSave(result);
      else { await load(); notice('Сохранено'); }
-   }catch(err){const message=form.querySelector('#error');if(message && err.status!==401)message.textContent=err.message;}
-   finally{button.disabled=false;}
+    }catch(err){if(err.status!==401)message.textContent=err.message;}
+    finally{
+      button.disabled=false;
+      saving--;
+      reloadIfIdle();
+    }
  };
 }
 const footer='<div id="error" role="alert"></div><div class="formfoot"><button class="primary" type="submit">Сохранить</button></div></form>';
@@ -323,18 +450,42 @@ function readImage(file) {
     reader.readAsDataURL(file);
   });
 }
+function uploadVideo(file,title,id,progress) {
+  const generation=authGeneration;
+  const params=new URLSearchParams({title});
+  if(id) params.set('item',id);
+  const url='/api/videos?'+params;
+  return new Promise((resolve,reject)=>{
+    const request=new XMLHttpRequest();
+    request.open('POST',modelUrl(url));
+    request.responseType='json';
+    request.setRequestHeader('Content-Type','video/mp4');
+    request.upload.onprogress=event=>{
+      if(event.lengthComputable){progress.max=event.total;progress.value=event.loaded;}
+    };
+    request.onload=()=>{
+      try { resolve(apiResult(request.status,request.response,url,generation)); }
+      catch(error) { reject(error); }
+    };
+    request.onerror=()=>reject(Error('Не удалось загрузить MP4. Проверьте подключение.'));
+    request.send(file);
+  });
+}
 function editItem(i){
- const r=route();activeKind=i?.kind || (r.startsWith('folder/')?r.slice(7):r==='spec'?'prompt':'photo');
- panel(i?'Редактировать материал':'Новый материал',`<form id="form"><label>Папка<select name="kind" ${i?'disabled':''}>${Object.entries(types).map(([k,t])=>`<option value="${k}" ${k===activeKind?'selected':''}>${t[0]}</option>`).join('')}</select></label><label>Название<input name="title" maxlength="160" required value="${h(i?.title)}"></label><label>Текст материала<textarea name="body" rows="4">${h(i?.body)}</textarea></label><label>Внешняя ссылка<input type="url" name="url" placeholder="https://" value="${h(i?.url)}"></label><label><span id="file-label"></span><input name="file" type="file" accept="image/png,image/jpeg,image/webp"></label><fieldset id="archive-photos"><legend>Включить мастер-фото в галерею</legend>${items.filter(j=>j.kind==='photo'&&j.file).map(j=>`<label class="check"><input type="checkbox" name="photoIds" value="${j.id}" ${i?.photoIds?.includes(j.id)?'checked':''}>${h(j.title)}</label>`).join('')}</fieldset><fieldset><legend>Связать с материалами</legend>${items.filter(j=>j.id!==i?.id).map(j=>`<label class="check"><input type="checkbox" name="links" value="${j.id}" ${i?.links.includes(j.id)?'checked':''}>${h(j.title)} <small>· ${types[j.kind][1]}</small></label>`).join('')}</fieldset>${footer}`);
+ const r=route(), activeKind=i?.kind || (r.startsWith('folder/')?r.slice(7):r==='spec'?'prompt':'photo');
+ panel(i?'Редактировать материал':'Новый материал',`<form id="form"><label>Папка<select name="kind" ${i?'disabled':''}>${Object.entries(types).map(([k,t])=>`<option value="${k}" ${k===activeKind?'selected':''}>${t[0]}</option>`).join('')}</select></label><label>Название<input name="title" maxlength="160" required value="${h(i?.title)}"></label><label>Текст материала<textarea name="body" rows="4" maxlength="100000">${h(i?.body)}</textarea></label><label>Внешняя ссылка<input type="url" name="url" placeholder="https://" maxlength="4000" value="${h(i?.url)}"></label><label><span id="file-label"></span><input name="file" type="file"></label><fieldset id="archive-photos"><legend>Включить мастер-фото в галерею</legend>${items.filter(j=>j.kind==='photo'&&j.file).map(j=>`<label class="check"><input type="checkbox" name="photoIds" value="${j.id}" ${i?.photoIds?.includes(j.id)?'checked':''}>${h(j.title)}</label>`).join('')}</fieldset><fieldset><legend>Связать с материалами</legend>${items.filter(j=>j.id!==i?.id).map(j=>`<label class="check"><input type="checkbox" name="links" value="${j.id}" ${i?.links.includes(j.id)?'checked':''}>${h(j.title)} <small>· ${types[j.kind][1]}</small></label>`).join('')}</fieldset><label id="video-progress" hidden>Загрузка MP4<progress></progress></label>${footer}`);
  const form=$('#form'), picker=form.elements.file;
+ let uploadedVideo, uploadedFile;
  if(!i) {
    const label=document.createElement('label');
    label.innerHTML='Промпт <small>необязательно</small><textarea name="prompt" rows="3" maxlength="100000"></textarea>';
    picker.closest('label').after(label);
  }
  function updatePicker(){
-   const multi=form.elements.kind.value==='set';
-   if(!multi && picker.files.length>1)picker.value='';
+   const kind=form.elements.kind.value, multi=kind==='set', video=kind==='video';
+   const accept=video?'video/mp4,.mp4':'image/png,image/jpeg,image/webp';
+   if((picker.accept && picker.accept!==accept) || (!multi && picker.files.length>1)) picker.value='';
+   picker.accept=accept;
    picker.multiple=multi;
    if(form.elements.prompt){
      const enabled=multi || form.elements.kind.value==='photo';
@@ -342,18 +493,50 @@ function editItem(i){
      form.elements.prompt.closest('label').hidden=!enabled;
    }
    $('#archive-photos').hidden=!multi || !items.some(j=>j.kind==='photo'&&j.file);
-   $('#file-label').textContent=multi?'Добавить фотографии фотосета':i?.file?'Заменить изображение':'Прикрепить изображение';
+   $('#file-label').textContent=multi?'Добавить фотографии фотосета':video
+     ? (i && hasVideoFile(i)?'Заменить MP4':'Прикрепить MP4 (до 64 МиБ)')
+     : i?.file?'Заменить изображение':'Прикрепить изображение';
  }
  form.elements.kind.onchange=updatePicker;
  updatePicker();
  submit(async d=>{
    const files=Array.from(picker.files);
+   const kind=form.elements.kind.value;
+   const data={kind,title:d.get('title'),body:d.get('body'),url:d.get('url'),links:d.getAll('links')};
+   if(kind==='video'){
+     const [file]=files;
+     if(file && file!==uploadedFile){
+       if(!/\.mp4$/i.test(file.name) && file.type!=='video/mp4') throw Error('Выберите файл MP4.');
+       if(file.size>64*1024*1024) throw Error('Максимальный размер MP4 — 64 МиБ.');
+       const status=form.querySelector('#video-progress'), progress=status.querySelector('progress');
+       progress.removeAttribute('value');
+       status.hidden=false;
+       try { uploadedVideo=await uploadVideo(file,data.title,uploadedVideo?.id || i?.id,progress); }
+       finally { status.hidden=true; }
+       uploadedFile=file;
+       form.elements.kind.disabled=true;
+       form.querySelector('#file-label').textContent='Заменить MP4';
+     }
+     if(uploadedVideo && ['title','body','url'].every(field=>uploadedVideo[field]===data[field].trim()) &&
+         JSON.stringify(uploadedVideo.links)===JSON.stringify(data.links)) return uploadedVideo;
+     const id=uploadedVideo?.id || i?.id;
+     try { return await api('/api/items'+(id?'/'+encodeURIComponent(id):''),data); }
+     catch(error){
+       if(!uploadedVideo || error.status===401) throw error;
+       refreshLive();
+       throw Error('MP4 уже сохранён. Исправьте данные и сохраните материал ещё раз. '+error.message);
+     }
+   }
    if(files.some(f=>f.size>16*1024*1024))throw Error('Максимальный размер файла — 16 МБ.');
    if(files.reduce((sum,f)=>sum+f.size,0)>48*1024*1024)throw Error('За один раз можно добавить до 48 МБ изображений.');
    const images=await Promise.all(files.map(readImage));
-   const kind=form.elements.kind.value;
-   const result=await api('/api/items'+(i?'/'+i.id:''),{kind,title:d.get('title'),body:d.get('body'),url:d.get('url'),prompt:d.get('prompt')??'',links:d.getAll('links'),photoIds:kind==='set'?d.getAll('photoIds'):[],images});
-   location.hash='item/'+result.id;});
+   return api('/api/items'+(i?'/'+encodeURIComponent(i.id):''),{...data,prompt:d.get('prompt')??'',photoIds:kind==='set'?d.getAll('photoIds'):[],images});
+ },saved=>{
+   const destination='#item/'+saved.id;
+   if(location.hash!==destination) location.hash=destination;
+   else load(true).catch(error=>{if(error.status!==401) notice(error.message);});
+   notice('Сохранено');
+ });
 }
 const shortcut = /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘ K' : 'Ctrl K';
 $('#find').innerHTML=ico('search',15)+'<span>Поиск</span><kbd>'+shortcut+'</kbd>';
@@ -370,6 +553,10 @@ $('#logout').onclick=async ()=>{
   catch(error) { notice(error.message); }
 };
 dialog.onclick=e=>{if(e.target===dialog)dialog.close();};
+window.addEventListener('online',refreshLive);
+document.addEventListener('visibilitychange',()=>{
+  if(document.visibilityState==='visible' && !reloadIfIdle()) refreshLive();
+});
 window.addEventListener('hashchange',async ()=>{
   if($('.masthead').hidden) return;
   dialog.close();
@@ -379,6 +566,7 @@ window.addEventListener('hashchange',async ()=>{
     catch(error) { if(error.status!==401) $('#main').textContent=error.message; }
   } else render();
   window.scrollTo(0,0);
+  reloadIfIdle();
 });
 load().catch(e=>{
   if(e.status===401) return;
