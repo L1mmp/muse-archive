@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#000000">
+  <script>
+    (() => {
+      const key = 'muse-theme';
+      const system = matchMedia('(prefers-color-scheme: dark)');
+      let choice;
+      try { choice = localStorage.getItem(key); } catch {}
+      function apply() {
+        const theme = ['light', 'dark'].includes(choice) ? choice : system.matches ? 'dark' : 'light';
+        document.documentElement.dataset.theme = theme;
+        document.querySelector('meta[name="theme-color"]').content = theme === 'dark' ? '#000000' : '#fafafa';
+        const button = document.getElementById('theme-toggle');
+        if (button) {
+          button.setAttribute('aria-pressed', String(theme === 'dark'));
+          button.title = theme === 'dark' ? 'Включить светлую тему' : 'Включить тёмную тему';
+        }
+      }
+      apply();
+      system.addEventListener('change', apply);
+      window.addEventListener('storage', event => {
+        if (event.key === key || event.key === null) { choice = event.newValue; apply(); }
+      });
+      document.addEventListener('DOMContentLoaded', () => {
+        apply();
+        document.getElementById('theme-toggle').onclick = () => {
+          choice = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
+          try { localStorage.setItem(key, choice); } catch {}
+          apply();
+        };
+      });
+    })();
+  </script>
+  <title>Muse Archive</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <header class="masthead" hidden>
+    <div class="topbar">
+      <a class="brand" href="#overview" aria-label="Muse Archive — обзор"><svg viewBox="0 0 32 30" width="32" height="30" aria-hidden="true"><path fill="currentColor" d="M1 25 11 5h5L6 25zm9 0L20 5h5L15 25zm9 0L29 5l2 5-7 15z"/></svg>Muse Archive</a>
+      <span class="slash" aria-hidden="true">/</span><a id="project" href="#models" title="Переключить модель"><span>Модели</span><svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="m2 4 4 4 4-4" stroke="currentColor" fill="none"/></svg></a>
+      <div class="top-actions"><button id="find" aria-label="Поиск материалов" class="secondary"></button>
+        <button id="theme-toggle" class="iconbtn" type="button" aria-label="Тёмная тема">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path class="moon" d="M20.5 14.2A9 9 0 0 1 9.8 3.5a9 9 0 1 0 10.7 10.7Z"/>
+            <g class="sun"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/></g>
+          </svg>
+        </button>
+        <a id="avatar" href="#spec" aria-label="Профиль модели"></a>
+        <button id="logout" class="secondary" type="button">Выйти</button></div>
+    </div>
+    <nav id="tabs" aria-label="Разделы архива"></nav>
+  </header>
+  <main id="main"><div class="skeleton" role="status" aria-label="Загрузка архива"></div></main>
+  <dialog id="dialog" aria-labelledby="dialog-title"><div id="panel"></div></dialog>
+  <div role="status" id="toast"></div>
+  <script src="/app.js" type="module"></script>
+</body>
+</html>

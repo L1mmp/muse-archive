@@ -1,0 +1,4 @@
+archive.example.com {
+    tls /etc/ssl/archive/fullchain.pem /etc/ssl/archive/privkey.pem
+    reverse_proxy 127.0.0.1:4173
+}

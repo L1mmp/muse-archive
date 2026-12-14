@@ -1,0 +1,386 @@
+const $ = s => document.querySelector(s);
+const h = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const paths = {
+  map:'M5 5h4v4H5z M16 3h4v4h-4z M14 16h5v5h-5z M9 7l7-2 M8 9l7 8',
+  folder:'M3 7a2 2 0 012-2h5l2 3h7a2 2 0 012 2v8a2 2 0 01-2 2H5a2 2 0 01-2-2z',
+  photo:'M4 4h16v16H4z M4 16l5-5 4 4 3-3 4 4 M15 8h.1',
+  lore:'M3 5q5-2 9 2 4-4 9-2v14q-5-2-9 1-4-3-9-1z M12 7v13',
+  prompt:'m8 7-5 5 5 5m8-10 5 5-5 5m-3-13-2 18',
+  set:'M7 3h14v14 M3 7h14v14H3z M4 17l4-4 4 4',
+  post:'M5 3h11l3 3v15H5z M8 10h8m-8 4h8m-8 3h5',
+  idea:'M9 17c0-3-4-4-4-8a7 7 0 0114 0c0 4-4 5-4 8z M10 21h4',
+  video:'M3 6h12v13H3z M15 10l6-3v11l-6-3',
+  spec:'M5 4h14v17H5z M9 4v17m3-12h4m-4 4h4',
+  plus:'M12 5v14M5 12h14', minus:'M5 12h14', search:'M16 16l5 5 M18 10a8 8 0 11-16 0 8 8 0 1116 0',
+  arrow:'M6 17 18 5M7 5h11v11', right:'m9 5 7 7-7 7', grid:'M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z',
+  layers:'m2 8 10-5 10 5-10 5z M3 12l9 5 9-5 M3 16l9 5 9-5', fit:'M3 9V4h5m8 0h5v5m0 7v5h-5m-8 0H3v-5',
+  close:'m5 5 14 14M19 5 5 19', link:'m9 15 6-6m-5-2 2-2a5 5 0 017 7l-2 2m-3 3-2 2a5 5 0 01-7-7l2-2',
+  pen:'m4 16 12-12 4 4L8 20H4z', copy:'M8 8h13v13H8z M4 16H2V2h14v2', person:'M16 7a4 4 0 11-8 0 4 4 0 018 0 M4 21a8 8 0 0116 0'
+};
+const ico = (name, size=18) => `<svg aria-hidden="true" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="${paths[name]}"/></svg>`;
+const types = {
+ photo:['Мастер-фото','Мастер-фото'],lore:['Лор модели','Лор'],prompt:['Мастер-промпты','Промпт'],set:['Фотосеты','Фотосет'],post:['Посты','Пост'],idea:['Идеи','Идея'],video:['Видео','Видео']
+};
+let items=[], model={}, zoom=1, activeKind='photo', timer, resize;
+const route = () => location.hash.slice(1) || 'overview';
+const modelId = new URLSearchParams(location.search).get('model') ?? 'default';
+function modelUrl(path, id=modelId) {
+  const url = new URL(path, location.origin);
+  if (id !== 'default') url.searchParams.set('model', id);
+  return url.pathname + url.search + url.hash;
+}
+const imageUrl = (i,id=modelId) => modelUrl('/image/'+encodeURIComponent(i.id)+'?v='+encodeURIComponent(i.updated),id);
+const cover = () => items.find(i=>i.kind==='photo'&&i.file);
+const badge = (kind,size=16) => `<i class="type-icon">${ico(kind,size)}</i>`;
+function notice(msg){$('#toast').textContent=msg;$('#toast').classList.add('on');clearTimeout(timer);timer=setTimeout(()=>$('#toast').classList.remove('on'),2600);}
+async function api(url,data){
+  const res=await fetch(modelUrl(url),data?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)}:{});
+  const result=await res.json();
+  if(res.status===401 && !url.startsWith('/api/auth/')) showLogin();
+  if(!res.ok) throw Object.assign(Error(result.error),{status:res.status});
+  return result;
+}
+async function load(){
+  ({items,model}=await api('/api/vault'));
+  $('.masthead').hidden=false;
+  render();
+}
+function showLogin(){
+  dialog.close();
+  $('.masthead').hidden=true;
+  $('#avatar').replaceChildren();
+  $('#project span').textContent='Модели';
+  $('#panel').replaceChildren();
+  items=[];
+  model={};
+  document.title='Вход · Muse Archive';
+  $('#main').innerHTML=`<section class="signin box"><h1>Muse Archive</h1>
+    <form id="signin"><label>Логин<input name="login" autocomplete="username" required maxlength="128"></label>
+    <label>Пароль<input name="password" type="password" autocomplete="current-password" required maxlength="1024"></label>
+    <div role="alert" id="signin-error"></div><button class="primary" type="submit">Войти</button></form></section>`;
+  const form=$('#signin'), button=form.querySelector('button');
+  form.onsubmit=async event=>{
+    event.preventDefault();
+    button.disabled=true;
+    $('#signin-error').textContent='';
+    try {
+      await api('/api/auth/login',Object.fromEntries(new FormData(form)));
+      await load();
+    } catch(error) {
+      const message=$('#signin-error');
+      if(message) message.textContent=error.message;
+    } finally { button.disabled=false; }
+  };
+}
+function navigation() {
+  const section = route().split('/')[0];
+  const active = ['folder','item'].includes(section) ? 'library' : section;
+  const tabs = { overview:'Обзор', guide:'Чеклист', map:'Карта связей', library:'Материалы', spec:'Мастер-спека' };
+  $('#tabs').innerHTML = Object.entries(tabs).map(([id,title]) => `<a href="#${id}" ${id===active?'aria-current="page"':''}>${title}</a>`).join('');
+  $('#project span').textContent = model.name || 'Модели';
+  $('#project').setAttribute('aria-label','Переключить модель. '+(model.name || 'Все модели'));
+  const photo = cover();
+  $('#avatar').innerHTML = photo ? `<img src="${imageUrl(photo)}" alt="">` : ico('person');
+}
+function pageHead(title, actions='') {
+  return `<div class="pagehead"><h1>${h(title)}</h1>${actions}</div>`;
+}
+function addButton() {
+  return `<button id="add" class="primary">${ico('plus',15)}Добавить материал</button>`;
+}
+function createModel() {
+  panel('Новая модель', `<form id="form"><label>Имя модели<input name="name" required maxlength="160" autocomplete="off"></label><label>Описание <small>необязательно</small><textarea name="body" rows="3" maxlength="100000"></textarea></label><div id="error" role="alert"></div><div class="formfoot"><button class="primary" type="submit">Создать модель</button></div></form>`);
+  submit(d=>api('/api/models',Object.fromEntries(d)), created=>{
+    location.assign(modelUrl('/#overview',created.id));
+  });
+}
+async function catalogue() {
+  const container = $('#model-list');
+  $('#new-model').onclick = createModel;
+  try {
+    const models = await api('/api/models');
+    if (!container.isConnected) return;
+    models.sort((a,b)=>Number(b.id===modelId)-Number(a.id===modelId) || a.name.localeCompare(b.name,'ru'));
+    const input = $('#model-search');
+    function filter() {
+      const query = input.value.trim().toLocaleLowerCase();
+      container.innerHTML = models.filter(m=>m.name.toLocaleLowerCase().includes(query)).map(m=>{
+        const portrait = m.portrait ? `<img loading="lazy" src="${h(imageUrl({id:m.portrait,updated:m.updated},m.id))}" alt="">` : ico('person',42);
+        const current = m.id === modelId ? '<small class="status"><i></i>Текущая</small>' : '';
+        return `<a class="model-card" href="${modelUrl('/#overview',m.id)}"><div class="model-cover">${portrait}${current}</div><div class="model-caption"><strong>${h(m.name)}</strong>${ico('arrow',15)}<small>Материалов · ${m.count}</small></div></a>`;
+      }).join('') || '<p class="empty">Моделей с таким именем нет.</p>';
+    }
+    input.oninput = filter;
+    filter();
+  } catch(error) {
+    container.textContent = error.message;
+  }
+}
+function folders(active='') {
+  return `<nav class="folders" aria-label="Папки архива">${Object.entries(types).map(([k,t]) => `<a data-kind="${k}" href="#folder/${k}" ${active===k?'aria-current="page"':''}>${ico(k,15)}<span>${t[0]}</span><small>${items.filter(i=>i.kind===k).length}</small></a>`).join('')}</nav>`;
+}
+const dateFormat = new Intl.DateTimeFormat('ru-RU', {day:'2-digit',month:'2-digit',year:'numeric'});
+const shortTime = new Intl.DateTimeFormat('ru-RU', {hour:'2-digit',minute:'2-digit'});
+function stamp(value) {
+  const d = new Date(value);
+  return Number.isNaN(d.getTime()) ? '—' : `${dateFormat.format(d)} · ${shortTime.format(d)}`;
+}
+function recentList(sorted) {
+  return `<div class="recent">${sorted.slice(0,5).map(i=>`<a href="#item/${i.id}" class="row" data-kind="${i.kind}">${badge(i.kind)}<span><b>${h(i.title)}</b><small>${types[i.kind][1]}</small></span><time datetime="${h(i.updated)}">${stamp(i.updated)}</time>${ico('right',13)}</a>`).join('') || '<p class="empty">В архиве пока нет материалов.</p>'}</div>`;
+}
+function overview(){
+  const photo = cover();
+  const sorted = [...items].sort((a,b)=>Date.parse(b.updated)-Date.parse(a.updated));
+  const stats = [
+    ['library','layers','Материалы',items.length],
+    ['map','link','Связи материалов',items.reduce((sum,i)=>sum+i.links.length,0)],
+    ['folder/set','set','Фотосеты',items.filter(i=>i.kind==='set').length]
+  ];
+  return pageHead('Обзор архива',addButton()) + `<section class="profile">
+    <div class="preview">${photo?`<a href="#item/${photo.id}" aria-label="Открыть мастер-портрет"><img src="${imageUrl(photo)}" alt="${h(photo.title)}"></a>`:ico('person',52)}</div>
+    <div class="profile-copy"><div class="profile-meta"><span>${ico('person',13)} Профиль модели</span><span class="status"><i></i>Локальный архив</span></div>
+    <h2>${h(model.name)}</h2><p>${h(model.body)}</p>
+    <div class="profile-actions"><a class="primary" href="#map">${ico('map',15)}Карта связей</a><a class="secondary" href="#spec">Мастер-спека ${ico('arrow',14)}</a></div></div></section>
+    <section class="metrics" aria-label="Статистика архива">${stats.map(([url,icon,label,value])=>`<a href="#${url}"><span>${ico(icon,15)}${label}</span><strong>${value}</strong>${ico('arrow',14)}</a>`).join('')}</section>
+    <div class="lower-grid"><section class="box"><div class="panelhead"><h2>Последние материалы</h2><a href="#library">Все материалы ${ico('right',13)}</a></div>${recentList(sorted)}</section><section class="box"><div class="panelhead"><h2>Папки</h2>${ico('folder',16)}</div>${folders()}</section></div>`;
+}
+function cards(list) {
+  const entries = list.map(i=>{
+    const photos = i.kind === 'set' ? frames(i) : [];
+    const preview = photos.length
+      ? `<span class="filmstrip">${photos.slice(0,3).map(p=>`<img src="${h(p.url)}" loading="lazy" alt="">`).join('')}</span>`
+      : i.file ? `<img src="${imageUrl(i)}" alt="">` : badge(i.kind,22);
+    const subtitle = types[i.kind][1] + (i.kind === 'set' ? ' · '+photos.length+' фото' : '');
+    return `<a class="card" data-kind="${i.kind}" href="#item/${i.id}">${preview}<span><small>${subtitle}</small><b>${h(i.title)}</b></span>${ico('right',14)}</a>`;
+  });
+  return `<div class="cards">${entries.join('') || '<p class="empty">Пока пусто. Добавьте первый материал.</p>'}</div>`;
+}
+function heading(s,sub=''){return `<div class="section-head"><div><h2>${h(s)}</h2>${sub?`<p>${h(sub)}</p>`:''}</div></div>`;}
+const editButton = '<button class="secondary" id="edit">'+ico('pen',15)+'Редактировать</button>';
+function frames(set) {
+  const local = (set.gallery || (set.file ? [set.file] : [])).map(name => ({
+    url: modelUrl('/image/'+encodeURIComponent(set.id)+'/'+encodeURIComponent(name)),
+    title: set.title
+  }));
+  const shared = (set.photoIds || []).map(id => items.find(i=>i.id===id)).filter(i=>i?.file);
+  return local.concat(shared.map(photo=>({url:imageUrl(photo),title:photo.title})));
+}
+const guideSteps = [
+  ['location','Первый кадр в локации','Приложи мастер-фото модели в ChatGPT, опиши место и получи один кадр. Выбери его основой серии.','ChatGPT Images','https://chatgpt.com/images/'],
+  ['carousel','Карусель для Instagram','Приложи именно первый кадр из локации. Скопируй мастер-промпт карусели из этой вкладки и сгенерируй остальные кадры. Сохрани серию в фотосет.','ChatGPT Images','https://chatgpt.com/images/'],
+  ['reels','Reels','Загрузи выбранный кадр в Higgsfield, опиши движение модели или камеры и сгенерируй вертикальный ролик.','Higgsfield','https://higgsfield.ai/ai-video'],
+  ['wan','Пикантный контент','Открой WAN 3.0, выбери изображение или видео и задай образ, позу и настроение сцены.','WAN 3.0','https://wan3.io/ru/create']
+];
+function guide() {
+  const key = 'muse-guide:'+modelId;
+  let state = {};
+  try { state = JSON.parse(localStorage.getItem(key)) || {}; } catch {}
+  function remember() {
+    try { localStorage.setItem(key,JSON.stringify(state)); }
+    catch { notice('Браузер не смог сохранить выбор.'); }
+  }
+  const refs = items.filter(i=>i.kind==='photo' && i.file).map(i=>({
+    id:i.id, title:i.title, url:imageUrl(i), file:i.file
+  }));
+  for(const set of items.filter(i=>i.kind==='set')) {
+    for(const [index,name] of (set.gallery || []).entries()) {
+      refs.push({id:set.id+'/'+name, title:set.title+' · кадр '+(index+1),
+        url:modelUrl('/image/'+encodeURIComponent(set.id)+'/'+encodeURIComponent(name)), file:name});
+    }
+  }
+  const prompts = items.filter(i=>i.kind==='prompt' && i.body.trim());
+  const carousel = prompts.find(p=>p.id==='instagram-lifestyle-carousel') ||
+    prompts.find(p=>/карусел|carousel/i.test(p.title));
+  const options = (entries,id)=>entries.map(e=>`<option value="${h(e.id)}" ${e.id===id?'selected':''}>${h(e.title)}</option>`).join('');
+  const ref = refs.find(e=>e.id===state.ref) || refs[0];
+  const prompt = prompts.find(e=>e.id===state.prompt) || carousel;
+  $('#main').innerHTML = pageHead('Чеклист генерации')+`<div class="guide-layout">
+    <section class="box"><div class="panelhead"><h2>План съёмки</h2><button id="restart-guide" class="secondary">Сбросить отметки</button></div>
+    ${guideSteps.map(([id,title,body,service,url])=>`<div class="guide-step"><label><input type="checkbox" data-step="${id}" ${state[id]===true?'checked':''}><strong>${title}</strong></label><p>${body}</p><a class="secondary" href="${url}" target="_blank" rel="noopener noreferrer">${service} ${ico('arrow',13)}</a></div>`).join('')}</section>
+    <div class="guide-assets"><section class="box"><div class="panelhead"><h2>Референс</h2></div><div class="guide-content">
+    ${ref?`<select id="guide-ref" aria-label="Референс">${options(refs,ref.id)}</select><img class="guide-photo" src="${h(ref.url)}" alt="${h(ref.title)}"><a class="secondary" href="${h(ref.url)}" download="${h(ref.file)}">Скачать референс</a>`:'<a class="secondary" href="#folder/photo">Добавить мастер-фото</a>'}
+    </div></section><section class="box"><div class="panelhead"><h2>Мастер-промпт карусели</h2></div><div class="guide-content">
+    ${prompts.length?`<select id="guide-prompt" aria-label="Мастер-промпт">${prompt?'':'<option value="">Выбери промпт из архива</option>'}${options(prompts,prompt?.id)}</select>${prompt?`<details><summary>Посмотреть текст</summary><p class="bodytext">${h(prompt.body)}</p></details><button class="secondary" id="guide-copy">${ico('copy',14)}Скопировать промпт</button>`:''}`:'<a class="secondary" href="#folder/prompt">Добавить мастер-промпт</a>'}
+    </div></section></div></div>`;
+  $('#main').querySelectorAll('[data-step]').forEach(box=>box.onchange=()=>{
+    state[box.dataset.step]=box.checked;
+    remember();
+  });
+  $('#restart-guide').onclick=()=>{
+    $('#main').querySelectorAll('[data-step]').forEach(box=>{box.checked=false; delete state[box.dataset.step];});
+    remember();
+  };
+  for(const field of ['ref','prompt']) {
+    const select=$('#guide-'+field);
+    if(select)select.onchange=()=>{state[field]=select.value;remember();guide();$('#guide-'+field)?.focus();};
+  }
+  if($('#guide-copy'))$('#guide-copy').onclick=()=>copy(prompt.body);
+}
+function galleryView(set) {
+  const photos = frames(set);
+  return `<section class="set-gallery"><h2>Фотографии <small>${photos.length}</small></h2>${photos.length ? `<div class="thumbnails">${photos.map((p,n)=>`<button data-frame="${n}" aria-label="Открыть кадр ${n+1}"><img src="${h(p.url)}" alt="${h(p.title)} — кадр ${n+1}" loading="lazy"><span>${String(n+1).padStart(2,'0')}</span></button>`).join('')}</div>` : '<p>Загрузите фотографии через «Редактировать».</p>'}</section>`;
+}
+function showFrame(set,index) {
+  const photos = frames(set);
+  dialog.classList.add('viewer');
+  panel(h(set.title),`<img id="frame-image" alt=""><div class="viewer-controls"><button class="secondary" id="prev" aria-label="Предыдущий кадр">←</button><span id="frame-count" aria-live="polite"></span><button class="secondary" id="next" aria-label="Следующий кадр">→</button></div>`);
+  function move(delta) {
+    index = (index + delta + photos.length) % photos.length;
+    $('#frame-image').src = photos[index].url;
+    $('#frame-image').alt = photos[index].title+' — кадр '+(index+1);
+    $('#frame-count').textContent = `${index+1} / ${photos.length}`;
+  }
+  $('#prev').onclick = ()=>move(-1);
+  $('#next').onclick = ()=>move(1);
+  $('#prev').disabled = $('#next').disabled = photos.length===1;
+  dialog.onkeydown = e=>{
+    if (e.key==='ArrowLeft' || e.key==='ArrowRight') {
+      e.preventDefault();
+      move(e.key==='ArrowLeft'?-1:1);
+    }
+  };
+  move(0);
+}
+function detail(i){
+ const linked=items.filter(j=>i.links.includes(j.id)||j.links.includes(i.id));
+ return `<a class="back" href="#folder/${i.kind}">‹ &nbsp; ${types[i.kind][0]}</a><div class="detail" data-kind="${i.kind}"><div class="detail-head">${badge(i.kind)}<small>${types[i.kind][1]}</small>${editButton}${addButton()}</div><h1>${h(i.title)}</h1>${i.kind==='set'?galleryView(i):i.file?`<img class="full-image" src="${imageUrl(i)}" alt="${h(i.title)}">`:''}<p class="bodytext">${h(i.body)}</p>${i.kind==='prompt'?'<button class="secondary" id="copyPrompt">'+ico('copy',15)+'Копировать промпт</button>':''} ${i.url?`<a class="secondary" href="${h(i.url)}" target="_blank" rel="noopener noreferrer">Открыть источник ${ico('arrow',15)}</a>`:''} <button class="secondary" id="share">${ico('link',15)}Ссылка на материал</button></div>${heading('Связанные материалы')}${linked.length?cards(linked):'<p>Связей пока нет.</p>'}`;
+}
+function render(){
+ resize?.disconnect();navigation();const r=route(), id=r.split('/')[1], i=items.find(n=>n.id===id);let html='', title='';
+ if(r==='models'){title='Модели';html=pageHead(title,`<button id="new-model" class="primary">${ico('plus',15)}Новая модель</button>`)+`<label class="catalog-search">${ico('search',16)}<input type="search" id="model-search" aria-label="Поиск моделей" placeholder="Найти модель по имени"></label><div class="model-list" id="model-list" aria-live="polite"></div>`;}
+ else if(r==='guide'){document.title='Чеклист · Muse Archive';guide();return;}
+ else if(r==='overview'){title='Обзор архива';html=overview();}
+ else if(r==='map'){
+ title='Карта модели';html=pageHead('Карта связей',addButton())+`<section class="graphsection"><div class="graphframe"><div class="graphinfo"><b></b> ${items.length+1} узлов</div><div id="viewport"><div id="paper"></div></div><div class="controls"><button id="minus" aria-label="Уменьшить">${ico('minus',15)}</button><span id="scale"></span><button id="plus" aria-label="Увеличить">${ico('plus',15)}</button><button id="fit" title="Вписать граф" aria-label="Вписать граф">${ico('fit',15)}</button></div></div></section>`;
+ }else if(r==='spec'){title='Мастер-спека';html=`<div class="detail"><div class="detail-head">${ico('spec')}<small>Мастер-спека</small>${editButton}${addButton()}</div><h1>${h(model.name)}</h1><p class="bodytext">${h(model.body)}</p></div>${heading('Мастер-промпты')}${cards(items.filter(i=>i.kind==='prompt'))}${heading('Референсы и лор')}${cards(items.filter(i=>['photo','lore'].includes(i.kind)))}`;
+ }else if(r.startsWith('item/')&&i){title=i.title;html=detail(i);}
+ else if(r==='library'||(r.startsWith('folder/')&&types[id])){title=r==='library'?'Все материалы':types[id][0];html=pageHead(title,addButton())+`<div class="library-layout"><section>${cards(items.filter(i=>r==='library'||i.kind===id))}</section><section class="box"><div class="panelhead"><h2>Папки</h2><a href="#library">Все</a></div>${folders(id)}</section></div>`;}
+ else {title='Материал не найден';html=heading(title)+'<a href="#map">К карте модели</a>';}
+ document.title=title+' · Muse Archive';$('#main').innerHTML=html;
+ if($('#add'))$('#add').onclick=()=>editItem();
+ if(r==='models')catalogue();
+ if(r==='map')graph();
+ if($('#edit'))$('#edit').onclick=()=>r==='spec'?editModel():editItem(i);
+ if(i?.kind==='set' && $('.thumbnails')) $('.thumbnails').onclick=e=>{
+   const button=e.target.closest('[data-frame]');
+   if(button)showFrame(i,Number(button.dataset.frame));
+ };
+ if($('#share'))$('#share').onclick=()=>copy(location.href);
+ if($('#copyPrompt'))$('#copyPrompt').onclick=()=>copy(i.body);
+}
+async function copy(value){try{await navigator.clipboard.writeText(value);notice('Скопировано');}catch{notice('Браузер заблокировал копирование');}}
+function graph(){
+ const lanes=[items.filter(i=>['photo','lore'].includes(i.kind)),items.filter(i=>['prompt','idea'].includes(i.kind)),items.filter(i=>['set','video','post'].includes(i.kind))];
+ // The two middle columns share the model's vertical axis.
+ const height=Math.max(350,...lanes.map(l=>l.length*91+66)), width=1020;
+ const pts={model:{x:362,y:height/2}}, xs=[135,598,875];
+ lanes.forEach((lane,c)=>lane.forEach((i,n)=>{pts[i.id]={x:xs[c],y:(n+1)*height/(lane.length+1)};}));
+ const edges=items.flatMap(i=>i.links.length?i.links.map(id=>[id,i.id]):[['model',i.id]]);
+ const lines=edges.map(([a,b])=>{const p=pts[a],q=pts[b];if(!p||!q)return '';const mid=(p.x+q.x)/2;
+ if(p.x===q.x)return `<path d="M${p.x+86} ${p.y} C${p.x+145} ${p.y},${q.x+145} ${q.y},${q.x+86} ${q.y}"/>`;
+ const step=p.x<q.x?1:-1;const yoff=Math.abs(q.x-p.x)>490?-65:0;
+ return `<path d="M${p.x+80*step} ${p.y} C${mid} ${p.y+yoff},${mid} ${q.y+yoff},${q.x-80*step} ${q.y}"/>`;}).join('');
+ const p=cover();
+ const nodes=items.map(i=>`<a class="node" data-kind="${i.kind}" href="#item/${i.id}" style="left:${pts[i.id].x}px;top:${pts[i.id].y}px">${i.file?`<img class="node-photo" src="${imageUrl(i)}" alt="">`:badge(i.kind,18)}<span><small>${types[i.kind][1]}</small><strong>${h(i.title)}</strong></span></a>`).join('');
+ const vp=$('#viewport'),paper=$('#paper');
+ paper.innerHTML=`<div id="drawing" style="width:${width}px;height:${height}px"><svg class="edges" width="${width}" height="${height}">${lines}</svg><a class="modelnode" style="left:${pts.model.x}px;top:${pts.model.y}px" href="#spec">${p?`<img src="${imageUrl(p)}" alt="">`:ico('person')}<span><small>МОДЕЛЬ</small><strong>${h(model.name)}</strong></span></a>${nodes}</div>`;
+ function size(){const scale=Math.max(.65,Math.min(vp.clientWidth/width,vp.clientHeight/height))*zoom;$('#drawing').style.transform=`scale(${scale})`;paper.style.width=width*scale+'px';paper.style.height=height*scale+'px';$('#scale').textContent=Math.round(zoom*100)+'%';}
+ $('#plus').onclick=()=>{zoom=Math.min(2.4,zoom+.2);size();};$('#minus').onclick=()=>{zoom=Math.max(.6,zoom-.2);size();};$('#fit').onclick=()=>{zoom=Math.min(1,vp.clientWidth/(width*.65),vp.clientHeight/(height*.65));size();vp.scrollTo(0,0);};resize=new ResizeObserver(size);resize.observe(vp);size();
+}
+const dialog=$('#dialog');
+dialog.addEventListener('close',()=>{dialog.classList.remove('viewer');dialog.onkeydown=null;});
+function panel(title,body){$('#panel').innerHTML=`<div class="dialoghead"><h2 id="dialog-title">${title}</h2><button class="iconbtn" aria-label="Закрыть" id="dismiss">${ico('close')}</button></div>${body}`;if(!dialog.open)dialog.showModal();$('#dismiss').onclick=()=>dialog.close();}
+function search(){
+ panel('Поиск материалов',`<input id="query" aria-label="Название или текст материала" type="search" placeholder="Название или текст материала"><div id="results"></div>`);
+ const input=$('#query');function update(){const term=input.value.trim().toLocaleLowerCase();const found=items.filter(i=>(i.title+' '+i.body).toLocaleLowerCase().includes(term));$('#results').innerHTML=found.length?cards(found):'<p>Ничего не найдено.</p>';}
+ input.oninput=update;update();input.focus();$('#results').onclick=e=>{if(e.target.closest('a'))dialog.close();};
+}
+function submit(handler,afterSave){
+ const form=$('#form');
+ form.onsubmit=async e=>{
+   e.preventDefault();
+   const button=form.querySelector('[type=submit]');
+   button.disabled=true;
+   try {
+     const result=await handler(new FormData(form));
+     dialog.close();
+     if(afterSave)afterSave(result);
+     else { await load(); notice('Сохранено'); }
+   }catch(err){const message=form.querySelector('#error');if(message && err.status!==401)message.textContent=err.message;}
+   finally{button.disabled=false;}
+ };
+}
+const footer='<div id="error" role="alert"></div><div class="formfoot"><button class="primary" type="submit">Сохранить</button></div></form>';
+function editModel(){
+ panel('Мастер-спека',`<form id="form"><label>Имя модели<input name="name" required maxlength="160" value="${h(model.name)}"></label><label>Описание и правила образа<textarea name="body" rows="8">${h(model.body)}</textarea></label>${footer}`);
+ submit(d=>api('/api/model',Object.fromEntries(d)));
+}
+function readImage(file) {
+  return new Promise((resolve,reject)=>{
+    const reader=new FileReader();
+    reader.onload=()=>resolve(reader.result);
+    reader.onerror=()=>reject(Error('Не удалось открыть файл.'));
+    reader.readAsDataURL(file);
+  });
+}
+function editItem(i){
+ const r=route();activeKind=i?.kind || (r.startsWith('folder/')?r.slice(7):r==='spec'?'prompt':'photo');
+ panel(i?'Редактировать материал':'Новый материал',`<form id="form"><label>Папка<select name="kind" ${i?'disabled':''}>${Object.entries(types).map(([k,t])=>`<option value="${k}" ${k===activeKind?'selected':''}>${t[0]}</option>`).join('')}</select></label><label>Название<input name="title" maxlength="160" required value="${h(i?.title)}"></label><label>Текст материала<textarea name="body" rows="4">${h(i?.body)}</textarea></label><label>Внешняя ссылка<input type="url" name="url" placeholder="https://" value="${h(i?.url)}"></label><label><span id="file-label"></span><input name="file" type="file" accept="image/png,image/jpeg,image/webp"></label><fieldset id="archive-photos"><legend>Включить мастер-фото в галерею</legend>${items.filter(j=>j.kind==='photo'&&j.file).map(j=>`<label class="check"><input type="checkbox" name="photoIds" value="${j.id}" ${i?.photoIds?.includes(j.id)?'checked':''}>${h(j.title)}</label>`).join('')}</fieldset><fieldset><legend>Связать с материалами</legend>${items.filter(j=>j.id!==i?.id).map(j=>`<label class="check"><input type="checkbox" name="links" value="${j.id}" ${i?.links.includes(j.id)?'checked':''}>${h(j.title)} <small>· ${types[j.kind][1]}</small></label>`).join('')}</fieldset>${footer}`);
+ const form=$('#form'), picker=form.elements.file;
+ if(!i) {
+   const label=document.createElement('label');
+   label.innerHTML='Промпт <small>необязательно</small><textarea name="prompt" rows="3" maxlength="100000"></textarea>';
+   picker.closest('label').after(label);
+ }
+ function updatePicker(){
+   const multi=form.elements.kind.value==='set';
+   if(!multi && picker.files.length>1)picker.value='';
+   picker.multiple=multi;
+   if(form.elements.prompt){
+     const enabled=multi || form.elements.kind.value==='photo';
+     form.elements.prompt.disabled=!enabled;
+     form.elements.prompt.closest('label').hidden=!enabled;
+   }
+   $('#archive-photos').hidden=!multi || !items.some(j=>j.kind==='photo'&&j.file);
+   $('#file-label').textContent=multi?'Добавить фотографии фотосета':i?.file?'Заменить изображение':'Прикрепить изображение';
+ }
+ form.elements.kind.onchange=updatePicker;
+ updatePicker();
+ submit(async d=>{
+   const files=Array.from(picker.files);
+   if(files.some(f=>f.size>16*1024*1024))throw Error('Максимальный размер файла — 16 МБ.');
+   if(files.reduce((sum,f)=>sum+f.size,0)>48*1024*1024)throw Error('За один раз можно добавить до 48 МБ изображений.');
+   const images=await Promise.all(files.map(readImage));
+   const kind=form.elements.kind.value;
+   const result=await api('/api/items'+(i?'/'+i.id:''),{kind,title:d.get('title'),body:d.get('body'),url:d.get('url'),prompt:d.get('prompt')??'',links:d.getAll('links'),photoIds:kind==='set'?d.getAll('photoIds'):[],images});
+   location.hash='item/'+result.id;});
+}
+const shortcut = /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘ K' : 'Ctrl K';
+$('#find').innerHTML=ico('search',15)+'<span>Поиск</span><kbd>'+shortcut+'</kbd>';
+window.addEventListener('keydown',event=>{
+  if(!$('.masthead').hidden && (event.metaKey||event.ctrlKey)&&event.key.toLowerCase()==='k'){
+    event.preventDefault();
+    if(!dialog.open)search();
+    else $('#query')?.focus();
+  }
+});
+$('#find').onclick=search;
+$('#logout').onclick=async ()=>{
+  try { await api('/api/auth/logout',{}); showLogin(); }
+  catch(error) { notice(error.message); }
+};
+dialog.onclick=e=>{if(e.target===dialog)dialog.close();};
+window.addEventListener('hashchange',async ()=>{
+  if($('.masthead').hidden) return;
+  dialog.close();
+  const [section,id] = route().split('/');
+  if(section === 'item' && !items.some(i=>i.id===id)) {
+    try { await load(); }
+    catch(error) { if(error.status!==401) $('#main').textContent=error.message; }
+  } else render();
+  window.scrollTo(0,0);
+});
+load().catch(e=>{
+  if(e.status===401) return;
+  $('#main').innerHTML=`<p>${h(e.message)}</p><a class="secondary" href="/#models">Открыть список моделей</a>`;
+});

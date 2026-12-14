@@ -1,0 +1,26 @@
+[Unit]
+Description=Muse Archive
+After=network.target
+
+[Service]
+User=muse-archive
+Group=muse-archive
+WorkingDirectory=/opt/muse-archive
+EnvironmentFile=/etc/muse-archive.env
+ExecStart=/opt/muse-archive/bin/node --max-old-space-size=256 /opt/muse-archive/server.js
+Restart=on-failure
+RestartSec=5
+StateDirectory=muse-archive
+StateDirectoryMode=0700
+UMask=0077
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+Nice=5
+CPUWeight=25
+IOWeight=25
+MemoryHigh=384M
+MemoryMax=512M
+
+[Install]
+WantedBy=multi-user.target
