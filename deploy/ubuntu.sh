@@ -6,8 +6,14 @@ fail() { echo "$*" >&2; exit 1; }
 source /etc/os-release
 [[ $ID == ubuntu && $VERSION_ID == 24.04 ]] || fail "Expected Ubuntu 24.04."
 origin=${1:-}
-port=${2:-4173}
-[[ $origin =~ ^https://[a-zA-Z0-9.-]+(:[0-9]+)?$ ]] || fail "Usage: sudo bash deploy/ubuntu.sh https://archive.example.com [loopback-port]"
+port=${2:-}
+settings=/etc/muse-archive.env
+if [[ -f $settings ]]; then
+  [[ -n $origin ]] || origin=$(sed -n 's/^MUSE_PUBLIC_ORIGIN=//p' "$settings")
+  [[ -n $port ]] || port=$(sed -n 's/^PORT=//p' "$settings")
+fi
+port=${port:-4173}
+[[ -z $origin || $origin =~ ^https://[a-zA-Z0-9.-]+(:[0-9]+)?$ ]] || fail "Expected an HTTPS origin or an empty value for SSH access."
 [[ $port =~ ^[1-9][0-9]{0,4}$ ]] && (( port >= 1024 && port <= 65535 )) || fail "Invalid loopback port."
 src=$(cd "$(dirname "$0")/.." && pwd)
 app=/opt/muse-archive
@@ -70,7 +76,9 @@ id muse-archive >/dev/null 2>&1 || useradd --system --user-group --home-dir "$st
 install -d -o muse-archive -g muse-archive -m 0700 "$state"
 export MUSE_DB_PATH="$state/accounts.sqlite"
 node="$app/bin/node"
-origin=$("$node" -e 'console.log(new URL(process.argv[1]).origin)' "$origin")
+if [[ -n $origin ]]; then
+  origin=$("$node" -e 'console.log(new URL(process.argv[1]).origin)' "$origin")
+fi
 if [[ ! -f $MUSE_DB_PATH ]] || ! runuser -u muse-archive -- "$node" --input-type=module -e '
   import { DatabaseSync } from "node:sqlite";
   const db = new DatabaseSync(process.env.MUSE_DB_PATH, {readOnly: true});
@@ -93,11 +101,12 @@ MODEL_VAULT_DIR=$state/vault
 MUSE_DB_PATH=$MUSE_DB_PATH
 MUSE_PUBLIC_ORIGIN=$origin
 EOF
-install -m 0600 runtime.env /etc/muse-archive.env
+install -m 0600 runtime.env "$settings"
 install -m 0644 "$src/deploy/$unit" "/etc/systemd/system/$unit"
 systemctl daemon-reload
 systemctl enable "$unit"
 systemctl restart "$unit"
+probe_host=${origin#https://}
 curl --silent --show-error --fail --retry 6 --retry-connrefused --retry-delay 1 \
-  -H "Host: ${origin#https://}" "http://127.0.0.1:$port/" -o /dev/null
-echo "Muse Archive is listening on 127.0.0.1:$port for $origin."
+  -H "Host: ${probe_host:-127.0.0.1:$port}" "http://127.0.0.1:$port/" -o /dev/null
+echo "Muse Archive is listening on 127.0.0.1:$port."

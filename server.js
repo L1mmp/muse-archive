@@ -180,8 +180,8 @@ http.createServer({ requestTimeout: 120000 }, async (req, res) => {
   let holdsUploadSlot = false;
   try {
     const host = req.headers.host;
-    const hosts = publicUrl ? [publicUrl.host] : [`localhost:${port}`, `127.0.0.1:${port}`];
-    if (!hosts.includes(host)) fail(403, 'Недопустимый адрес сайта.');
+    const validHost = publicUrl ? host === publicUrl.host : /^(?:localhost|127\.0\.0\.1)(?::[0-9]{1,5})?$/i.test(host || '');
+    if (!validHost) fail(403, 'Недопустимый адрес сайта.');
     const origin = publicUrl?.origin || 'http://' + host;
     const url = new URL(req.url, origin);
     const route = url.pathname;

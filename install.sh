@@ -2,7 +2,7 @@
 set -euo pipefail
 
 usage() {
-  echo "Usage: sudo bash install.sh https://archive.example.com [loopback-port]"
+  echo "Usage: sudo bash install.sh [--port loopback-port | https://archive.example.com [loopback-port]]"
 }
 
 fail() { echo "$*" >&2; exit 1; }
@@ -13,16 +13,27 @@ if [[ ${1:-} == --help || ${1:-} == -h ]]; then
 fi
 
 origin=${1:-}
-port=${2:-4173}
-if (( $# < 1 || $# > 2 )) || [[ ! $origin =~ ^https://[a-zA-Z0-9.-]+(:[0-9]+)?$ ]]; then
+port=${2:-}
+if [[ $origin == --port ]]; then
+  [[ -n $port ]] || fail "Pass a port after --port."
+  origin=
+fi
+if (( $# > 2 )) || [[ -n $origin && ! $origin =~ ^https://[a-zA-Z0-9.-]+(:[0-9]+)?$ ]]; then
   usage >&2
   exit 2
 fi
-[[ $port =~ ^[1-9][0-9]{0,4}$ ]] && (( port >= 1024 && port <= 65535 )) ||
-  fail "Invalid loopback port."
+if [[ -n $port ]]; then
+  [[ $port =~ ^[1-9][0-9]{0,4}$ ]] && (( port >= 1024 && port <= 65535 )) ||
+    fail "Invalid loopback port."
+fi
 [[ $EUID == 0 ]] || fail "Run with sudo."
 source /etc/os-release
 [[ $ID == ubuntu && $VERSION_ID == 24.04 ]] || fail "Expected Ubuntu 24.04."
+
+source_dir=$(cd "$(dirname "$0")" && pwd)
+if [[ -f $source_dir/deploy/ubuntu.sh ]]; then
+  exec bash "$source_dir/deploy/ubuntu.sh" "$origin" "$port"
+fi
 
 missing=()
 for package in git ca-certificates curl gpg xz-utils iproute2; do
