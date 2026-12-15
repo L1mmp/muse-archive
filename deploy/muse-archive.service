@@ -16,6 +16,7 @@ StateDirectoryMode=0700
 UMask=0077
 NoNewPrivileges=true
 ProtectSystem=strict
+PrivateTmp=true
 ProtectHome=true
 ReadWritePaths=/var/lib/muse-archive-update/inbox
 Nice=5
