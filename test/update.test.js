@@ -55,7 +55,7 @@ test('both archive accounts can queue a fixed update and monitor it across resta
   const versionFile = path.join(directory, 'version');
   const env = {
     ...process.env,
-    PORT: '0', MUSE_PUBLIC_ORIGIN: '', MUSE_UPDATE_DIR: updateDir,
+    PORT: '0', MUSE_PUBLIC_ORIGIN: '', MUSE_UPDATE_DIR: updateDir, MUSE_AUTO_UPDATE: '0',
     MODEL_VAULT_DIR: path.join(directory, 'vault'),
     MUSE_DB_PATH: path.join(directory, 'accounts.sqlite'),
     MUSE_LOGIN_1: 'owner', MUSE_PASSWORD_1: 'owner-password',
@@ -67,7 +67,7 @@ test('both archive accounts can queue a fixed update and monitor it across resta
     await archive?.stop();
     await rm(directory, { recursive: true, force: true });
   });
-  await Promise.all(['server.js', 'auth.js', 'metadata.js', 'package.json'].map(file => copyFile(path.join(root, file), path.join(directory, file))));
+  await Promise.all(['server.js', 'auth.js', 'metadata.js', 'auto-update.js', 'package.json'].map(file => copyFile(path.join(root, file), path.join(directory, file))));
   await writeFile(versionFile, originalVersion + '\n');
   execFileSync(process.execPath, ['init-accounts.js'], { cwd: root, env, stdio: 'pipe' });
   archive = await startArchive(directory, env);

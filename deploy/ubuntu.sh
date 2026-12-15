@@ -100,7 +100,7 @@ installed_node_version=
 if [[ -x $node ]]; then
   installed_node_version=$("$node" --version 2>/dev/null) || installed_node_version=
 fi
-app_files=(auth.js init-accounts.js package.json server.js metadata.js
+app_files=(auth.js init-accounts.js package.json server.js metadata.js auto-update.js
   public/index.html public/app.js public/style.css public/inter.woff2 public/Inter-LICENSE.txt)
 if [[ $installed_node_version =~ ^v24\.[0-9]+\.[0-9]+$ &&
   ( -z ${NODE_VERSION:-} || $installed_node_version == v"$NODE_VERSION" ) ]]; then

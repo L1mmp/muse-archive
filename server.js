@@ -5,6 +5,7 @@ import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { createAuth } from './auth.js';
 import { metadata } from './metadata.js';
+import { autoUpdater } from './auto-update.js';
 
 const root = path.dirname(fileURLToPath(import.meta.url));
 const vault = process.env.MODEL_VAULT_DIR || path.join(root, 'vault');
@@ -25,6 +26,9 @@ const queuedUpdateLimit = 22 * 60 * 1000;
 const runningUpdateLimit = 20 * 60 * 1000;
 const commitHash = /^[0-9a-f]{40}$/;
 const currentVersion = readCurrentVersion();
+const updater = updateDir && process.env.MUSE_AUTO_UPDATE === '1' ? autoUpdater({
+  currentVersion, readState: readUpdateState, busy: updateBusy, enqueue: queueUpdate
+}) : null;
 const videoLimit = 64 * 1024 * 1024;
 const archiveInstance = randomUUID();
 let archiveRevision = 0;
@@ -448,7 +452,7 @@ const server = http.createServer({ requestTimeout: 120000 }, async (req, res) =>
     if (route === '/api/update') {
       if ((req.headers.origin && req.headers.origin !== origin) || url.search) fail(403, 'Запрос отклонён.');
       if (req.method === 'GET') {
-        return reply(200, { allowed: true, currentVersion, ...readUpdateState() });
+        return reply(200, { allowed: true, currentVersion, automatic: updater?.info, ...readUpdateState() });
       }
       if (req.method !== 'POST') {
         res.setHeader('Allow', 'GET, POST');
@@ -604,4 +608,7 @@ const server = http.createServer({ requestTimeout: 120000 }, async (req, res) =>
     if (writesArchive) archiveWritesInProgress--;
   }
 });
-server.listen(port, '127.0.0.1', () => console.log('Muse Archive — http://127.0.0.1:' + server.address().port));
+server.listen(port, '127.0.0.1', () => {
+  console.log('Muse Archive — http://127.0.0.1:' + server.address().port);
+  if (updater) server.once('close', updater.start());
+});
