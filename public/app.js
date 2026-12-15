@@ -403,11 +403,11 @@ function heading(s,sub=''){return `<div class="section-head"><div><h2>${h(s)}</h
 const editButton = '<button class="secondary" id="edit">'+ico('pen',15)+'Редактировать</button>';
 function frames(set) {
   const local = (set.gallery || (set.file ? [set.file] : [])).map(name => ({
-    url: modelUrl('/image/'+encodeURIComponent(set.id)+'/'+encodeURIComponent(name)),
+    url: modelUrl('/image/'+encodeURIComponent(set.id)+'/'+encodeURIComponent(name)), item:set.id, file:name,
     title: set.title
   }));
   const shared = (set.photoIds || []).map(id => items.find(i=>i.id===id)).filter(i=>i?.file);
-  return local.concat(shared.map(photo=>({url:imageUrl(photo),title:photo.title})));
+  return local.concat(shared.map(photo=>({url:imageUrl(photo),title:photo.title,item:photo.id,file:photo.file})));
 }
 const guideSteps = [
   ['location','Первый кадр в локации','Приложи мастер-фото модели в ChatGPT, опиши место и получи один кадр. Выбери его основой серии.','ChatGPT Images','https://chatgpt.com/images/'],
@@ -469,13 +469,20 @@ function galleryView(set) {
 function showFrame(set,index) {
   const photos = frames(set);
   dialog.classList.add('viewer');
-  panel(h(set.title),`<img id="frame-image" alt=""><div class="viewer-controls"><button class="secondary" id="prev" aria-label="Предыдущий кадр">←</button><span id="frame-count" aria-live="polite"></span><button class="secondary" id="next" aria-label="Следующий кадр">→</button></div>`);
+  panel(h(set.title),`<img id="frame-image" alt=""><div class="viewer-controls"><button class="secondary" id="prev" aria-label="Предыдущий кадр">←</button><span id="frame-count" aria-live="polite"></span><button class="secondary" id="next" aria-label="Следующий кадр">→</button><button type="button" class="secondary" id="frame-meta">Метаданные</button><a class="secondary" id="frame-download" download>Скачать</a></div>`);
   function move(delta) {
     index = (index + delta + photos.length) % photos.length;
     $('#frame-image').src = photos[index].url;
+    $('#frame-download').href=photos[index].url;
     $('#frame-image').alt = photos[index].title+' — кадр '+(index+1);
     $('#frame-count').textContent = `${index+1} / ${photos.length}`;
   }
+  $('#frame-meta').onclick=()=>{
+    const photo=photos[index];
+    dialog.classList.remove('viewer');
+    dialog.onkeydown=null;
+    metadataPanel(photo.item,photo.file,photo.title+' · кадр '+(index+1),photo.item!==set.id);
+  };
   $('#prev').onclick = ()=>move(-1);
   $('#next').onclick = ()=>move(1);
   $('#prev').disabled = $('#next').disabled = photos.length===1;
@@ -491,12 +498,90 @@ function relatedItems(i){
  const linked=items.filter(j=>i.links.includes(j.id)||j.links.includes(i.id));
  return heading('Связанные материалы')+(linked.length?cards(linked):'<p>Связей пока нет.</p>');
 }
+function metadataPanel(item,file,title,shared=false) {
+  panel('Метаданные',`<section class="metadata">
+    <strong>${h(title)}</strong>
+    <p>Выберите фото или видео в качестве образца. ${shared?'Этот кадр связан с мастер-фото. Изменится само мастер-фото во всех фотосетах.':'Изменения выбранного файла увидят оба пользователя.'} Исходную версию можно будет восстановить.</p>
+    <label class="sample">Файл-образец · до 64 МиБ
+      <input id="sample" type="file" accept=".jpeg,.jpg,.png,.webp,.heic,.heif,.mov,.mp4,.m4v">
+    </label>
+    <div id="meta-status" role="status"></div>
+    <div id="meta-fields"></div>
+    <div class="meta-actions">
+      <button type="button" class="secondary" id="restore-file" hidden>Вернуть оригинал</button>
+      <button type="button" class="primary" id="apply-meta" hidden>Применить к файлу</button>
+    </div>
+    <div id="meta-error" role="alert"></div>
+  </section>`);
+  const root=$('.metadata'), input=$('#sample'), status=$('#meta-status'), fields=$('#meta-fields');
+  const error=$('#meta-error'), apply=$('#apply-meta'), restore=$('#restore-file');
+  const endpoint=action=>'/api/metadata/'+action+'?'+new URLSearchParams({item,file});
+  let info;
+  const selected=()=>Array.from(fields.querySelectorAll('input:checked'),box=>box.value);
+  const busy=value=>{
+    input.disabled=apply.disabled=restore.disabled=value;
+    for(const box of fields.querySelectorAll('input')) box.disabled=value;
+    if(!value) apply.disabled=!selected().length;
+  };
+  fields.onchange=()=>{apply.disabled=!selected().length;};
+  async function populate(sample) {
+    error.textContent='';
+    fields.replaceChildren();
+    apply.hidden=true;
+    status.textContent=sample?'Сравниваем метаданные…':'Читаем файл…';
+    busy(true);
+    try {
+      if(sample){
+        if(sample.size>64*1024*1024) throw Error('Выберите образец до 64 МиБ.');
+        const url=endpoint('preview'), generation=authGeneration;
+        const res=await fetch(modelUrl(url),{method:'POST',headers:{'Content-Type':'application/octet-stream'},body:sample});
+        info=apiResult(res.status,await res.json().catch(()=>null),url,generation);
+      } else info=await api(endpoint('info'),{});
+      restore.hidden=!info.canRestore;
+      const different=info.rows.filter(row=>row.before!==row.after);
+      if(!sample){
+        status.textContent=info.rows.length?'Сейчас в файле':'В файле нет доступных полей.';
+        fields.innerHTML=info.rows.map(row=>`<p><b>${h(row.label)}</b> · ${h(row.before)}</p>`).join('');
+      } else if(!different.length) {
+        status.textContent=info.rows.length?'Значения уже совпадают.':'В образце нет подходящих полей для этого файла.';
+      } else {
+        status.textContent='Выберите поля для переноса. Остальные останутся без изменений.';
+        fields.innerHTML=different.map(row=>`<label class="meta-choice">
+          <input type="checkbox" value="${h(row.key)}" ${['gps','author','copyright','description'].includes(row.key)?'':'checked'}>
+          <span><b>${h(row.label)}</b><small>${h(row.before || 'Нет значения')} → ${h(row.after)}</small>
+          ${row.key==='gps'?'<small class="geo-warning">Координаты станут доступны при скачивании.</small>':''}</span></label>`).join('');
+        apply.hidden=false;
+      }
+    } catch(err) { status.textContent='';error.textContent=err.message; }
+    finally { busy(false); }
+  }
+  async function save(undo) {
+    if(undo && !confirm('Вернуть исходный файл и отменить все переносы метаданных для него?')) return;
+    const keys=selected();
+    error.textContent='';
+    busy(true);
+    saving++;
+    try {
+      const body=undo ? {version:info.version,confirm:true} :
+        {version:info.version,token:info.token,selected:keys,gps:keys.includes('gps')};
+      await api(endpoint(undo?'restore':'apply'),body);
+      if(root.isConnected) dialog.close();
+      notice(undo?'Оригинал восстановлен':'Метаданные сохранены');
+      refreshLive();
+    } catch(err){error.textContent=err.message;}
+    finally { saving--; busy(false); reloadIfIdle(); }
+  }
+  input.onchange=()=>populate(input.files[0]);
+  apply.onclick=()=>save(false);
+  restore.onclick=()=>save(true);
+  populate();
+}
 function detailInfo(i){
  const video=hasVideoFile(i);
  const extension=i.file?.split('.').pop();
  const download=i.file && i.kind!=='set'
-   ? `<a class="secondary" href="${video?videoUrl(i):imageUrl(i)}" download="${h(i.title.replace(/\.(mp4|png|jpe?g|webp)$/i,'')+'.'+extension)}">${video?'Скачать MP4':'Скачать оригинал'}</a>` : '';
- return `<p class="bodytext">${h(i.body)}</p><div class="detail-actions">${i.kind==='prompt'?'<button class="secondary" id="copyPrompt">'+ico('copy',15)+'Копировать промпт</button>':''}${i.url?`<a class="secondary" href="${h(i.url)}" target="_blank" rel="noopener noreferrer">Открыть источник ${ico('arrow',15)}</a>`:''}${download}<button class="secondary" id="share">${ico('link',15)}Ссылка на материал</button></div>`;
+   ? `<a class="secondary" href="${video?videoUrl(i):imageUrl(i)}" download="${h(i.title.replace(/\.(mp4|png|jpe?g|webp)$/i,'')+'.'+extension)}">${video?'Скачать MP4':'Скачать фото'}</a>` : '';
+ return `<p class="bodytext">${h(i.body)}</p><div class="detail-actions">${i.kind==='prompt'?'<button class="secondary" id="copyPrompt">'+ico('copy',15)+'Копировать промпт</button>':''}${i.url?`<a class="secondary" href="${h(i.url)}" target="_blank" rel="noopener noreferrer">Открыть источник ${ico('arrow',15)}</a>`:''}${download}${download?'<button type="button" class="secondary" id="file-meta">Метаданные</button>':''}<button class="secondary" id="share">${ico('link',15)}Ссылка на материал</button></div>`;
 }
 function detailMedia(i){
  if(i.kind==='set') return galleryView(i);
@@ -568,6 +653,7 @@ function render(live=false){
    const button=e.target.closest('[data-frame]');
    if(button)showFrame(i,Number(button.dataset.frame));
  };
+ if($('#file-meta'))$('#file-meta').onclick=()=>metadataPanel(i.id,i.file,i.title);
  if($('#share'))$('#share').onclick=()=>copy(location.href);
  if($('#copyPrompt'))$('#copyPrompt').onclick=()=>copy(i.body);
 }

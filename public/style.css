@@ -379,3 +379,14 @@ main:has(.signin) { min-height: 100dvh; display: grid; place-items: center; padd
 .trash-form .formfoot { gap: 12px }
 .trash-row { padding: 18px 0; border-top: 1px solid var(--line); overflow-wrap: anywhere; flex-wrap: wrap }
 .trash-row small { display: block; margin-top: 5px }
+.metadata { display: grid; gap: 14px; font-size: 13px; overflow-wrap: anywhere }
+.metadata p,.meta-choice small { color: var(--secondary-text) }
+.sample { display: grid; gap: 6px; min-width: 0 }
+.sample input[type=file] { min-width: 0; font-size: 12px }
+#meta-fields { display: grid; max-height: 36dvh; overflow-y: auto; gap: 6px }
+#meta-fields:empty,#meta-error:empty,.meta-actions:not(:has(button:not([hidden]))) { display: none }
+.meta-choice { display: flex; gap: 10px; align-items: flex-start; background: var(--bg); padding: 10px; border-radius: 9px; cursor: pointer }
+.meta-choice small { display: block; font-size: 12px }
+.meta-choice input { accent-color: var(--iris) }
+.meta-actions,.viewer-controls { display: flex; flex-wrap: wrap; gap: 10px }
+#meta-error,.meta-choice .geo-warning { color: var(--iris) }

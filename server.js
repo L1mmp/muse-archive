@@ -4,6 +4,7 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { createAuth } from './auth.js';
+import { metadata } from './metadata.js';
 
 const root = path.dirname(fileURLToPath(import.meta.url));
 const vault = process.env.MODEL_VAULT_DIR || path.join(root, 'vault');
@@ -496,9 +497,10 @@ const server = http.createServer({ requestTimeout: 120000 }, async (req, res) =>
       return fs.createReadStream(file).on('error', () => res.destroy()).pipe(res);
     }
     const videoRoute = route === '/api/videos';
+    const metaAction = /^\/api\/metadata\/(info|preview|apply|restore)$/.exec(route)?.[1];
     const contentType = req.headers['content-type']?.split(';')[0];
     if (req.method !== 'POST' || (req.headers.origin && req.headers.origin !== origin) ||
-        (!videoRoute && contentType !== 'application/json')) fail(403, 'Запрос отклонён.');
+        (!videoRoute && contentType !== (metaAction==='preview'?'application/octet-stream':'application/json'))) fail(403, 'Запрос отклонён.');
     if (videoRoute && contentType !== 'video/mp4') fail(415, 'Выберите файл MP4.');
     if (route === '/api/auth/login') {
       const result = auth.login(await json(req, 8192));
@@ -515,12 +517,12 @@ const server = http.createServer({ requestTimeout: 120000 }, async (req, res) =>
     }
     const itemRoute = route === '/api/items' || route.startsWith('/api/items/');
     const trashRoute = route === '/api/models/trash' || route === '/api/models/restore';
-    if (!itemRoute && !videoRoute && !trashRoute && route !== '/api/model' && route !== '/api/models' && route !== '/api/favorites') fail(404, 'Материал не найден.');
+    if (!itemRoute && !videoRoute && !trashRoute && !metaAction && route !== '/api/model' && route !== '/api/models' && route !== '/api/favorites') fail(404, 'Материал не найден.');
     if (updateBusy(readUpdateState().status)) {
       res.setHeader('Retry-After', '5');
       fail(503, 'Архив обновляется. Повторите сохранение через несколько секунд.');
     }
-    if (itemRoute || videoRoute) {
+    if (itemRoute || videoRoute || metaAction) {
       if (uploadInProgress) {
         res.setHeader('Retry-After', '5');
         fail(503, 'Архив обрабатывает другую загрузку. Попробуйте ещё раз через несколько секунд.');
@@ -529,6 +531,21 @@ const server = http.createServer({ requestTimeout: 120000 }, async (req, res) =>
     }
     archiveWritesInProgress++;
     writesArchive = true;
+    if (metaAction) {
+      const base = modelDirectory(modelId);
+      const entry = readEntries(base).find(({item})=>item.id===url.searchParams.get('item'));
+      const data = metaAction==='preview' ? null : await json(req, 4096);
+      const result = await metadata({
+        req, action:metaAction, entry, name:url.searchParams.get('file'), login:sessionLogin, data,
+        checkSession() { if (!auth.hasSession(req)) fail(401, 'Войдите в архив.'); }
+      });
+      if (result.ok) {
+        entry.item.updated = new Date().toISOString();
+        write(path.join(entry.dir,'item.json'),entry.item);
+        notifyArchiveChanged();
+      }
+      return reply(200,result);
+    }
     if (trashRoute) {
       const data = await json(req, 4096);
       if (!auth.hasSession(req)) fail(401, 'Войдите в архив.');

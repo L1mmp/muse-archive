@@ -100,13 +100,13 @@ installed_node_version=
 if [[ -x $node ]]; then
   installed_node_version=$("$node" --version 2>/dev/null) || installed_node_version=
 fi
-app_files=(auth.js init-accounts.js package.json server.js
+app_files=(auth.js init-accounts.js package.json server.js metadata.js
   public/index.html public/app.js public/style.css public/inter.woff2 public/Inter-LICENSE.txt)
 if [[ $installed_node_version =~ ^v24\.[0-9]+\.[0-9]+$ &&
   ( -z ${NODE_VERSION:-} || $installed_node_version == v"$NODE_VERSION" ) ]]; then
-  ensure_packages curl iproute2 ca-certificates git
+  ensure_packages curl iproute2 ca-certificates git libimage-exiftool-perl
 else
-  ensure_packages curl iproute2 ca-certificates git gpg xz-utils
+  ensure_packages curl iproute2 ca-certificates git gpg xz-utils libimage-exiftool-perl
   case $(dpkg --print-architecture) in
     amd64) arch=x64 ;;
     arm64) arch=arm64 ;;
