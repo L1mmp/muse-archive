@@ -892,8 +892,18 @@ function renderUpdateStatus() {
   updateButton.hidden=!updateInfo?.allowed;
   if(!$('#update-state')) return;
   const version=updateInfo?.currentVersion || (updateInfo?.status.state==='succeeded' && updateInfo.status.version);
+  const auto=updateInfo?.automatic;
+  const checked=auto?.checkedAt && new Date(auto.checkedAt).toLocaleString('ru-RU');
+  const message={
+    unreachable:'GitHub временно недоступен. Проверка повторится автоматически.',
+    paused:'Автоповтор для этой версии приостановлен. Можно повторить установку вручную или дождаться следующего коммита.',
+    deferred:'Сайт занят. Установка отложена до следующей проверки.',
+    waiting:'Ожидаем первой проверки.'
+  }[auto?.state];
   const text=[
     ['#update-version',version ? `Текущая версия · ${version.slice(0,7)}` : ''],
+    ['#auto-update',auto ? [`Автообновление включено. Проверяем GitHub каждые ${auto.intervalSeconds} секунд.`,
+      checked && 'Последняя успешная проверка — '+checked+'.',message].filter(Boolean).join(' ') : ''],
     ['#update-state',updateMessage()],
     ['#update-error',updateError]
   ];
@@ -955,7 +965,7 @@ async function submitUpdate() {
 updateButton.onclick=()=>{
   if(dialog.open || !updateInfo?.allowed) return;
   updateError='';
-  panel('Обновить с GitHub',`<div class="site-update"><p>Сайт запустит установщик из актуальной версии на GitHub. Во время перезапуска соединение может ненадолго прерваться.</p><p id="update-version"></p><p id="update-state" role="status"></p><p id="update-error" role="alert"></p><div class="formfoot"><button class="primary" id="update-confirm" type="button">Запустить обновление</button></div></div>`);
+  panel('Обновить с GitHub',`<div class="site-update"><p id="auto-update"></p><p id="update-version"></p><p id="update-state" role="status"></p><p id="update-error" role="alert"></p><p>Можно запустить обновление вручную. Во время перезапуска связь с сайтом ненадолго прервётся.</p><div class="formfoot"><button class="primary" id="update-confirm" type="button">Запустить обновление</button></div></div>`);
   $('#update-confirm').onclick=submitUpdate;
   renderUpdateStatus();
   refreshUpdate();
