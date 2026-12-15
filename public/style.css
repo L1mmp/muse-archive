@@ -364,3 +364,18 @@ main:has(.signin) { min-height: 100dvh; display: grid; place-items: center; padd
   .detail-head #edit { margin-left: 0 }
   dialog { padding: 18px }
 }
+.model-entry { min-width: 0; position: relative }
+.model-entry .model-card { display: block }
+.model-entry .model-caption { padding-right: 60px }
+.move-trash { position: absolute; right: 12px; bottom: 14px; color: var(--muted) }
+.move-trash:hover { color: var(--iris); border-color: currentColor }
+.catalog-tools,.trash-row { display: flex; align-items: center; justify-content: space-between; gap: 12px }
+.catalog-tools { margin-bottom: 20px }
+.catalog-tools .catalog-search { margin: 0; min-width: 0; flex: 1 }
+.catalog-search #model-search { min-width: 0 }
+.trash-form,.trash-note,.trash-row small { font-size: 13px; color: var(--secondary-text); overflow-wrap: anywhere }
+.trash-form strong,.trash-form label { color: var(--text) }
+.trash-form p,.trash-note { margin: 12px 0 }
+.trash-form .formfoot { gap: 12px }
+.trash-row { padding: 18px 0; border-top: 1px solid var(--line); overflow-wrap: anywhere; flex-wrap: wrap }
+.trash-row small { display: block; margin-top: 5px }

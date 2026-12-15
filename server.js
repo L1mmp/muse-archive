@@ -34,11 +34,15 @@ const specFile = base => path.join(base, 'master-spec', 'model.json');
 const folder = (base, kind) => path.join(base, folders[kind]);
 const linkedUploads = base => path.join(base, 'linked-uploads');
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/;
-function modelDirectory(id) {
-  if (id === 'default') return vault;
-  if (!uuid.test(id)) fail(404, 'Модель не найдена.');
-  const base = path.join(modelsDir, id);
+function modelRecord(id) {
+  if (id !== 'default' && (typeof id !== 'string' || !uuid.test(id))) fail(404, 'Модель не найдена.');
+  const base = id === 'default' ? vault : path.join(modelsDir, id);
   if (!fs.existsSync(specFile(base))) fail(404, 'Модель не найдена.');
+  return { base, profile: JSON.parse(fs.readFileSync(specFile(base), 'utf8')) };
+}
+function modelDirectory(id) {
+  const { base, profile } = modelRecord(id);
+  if (profile.trashedAt) fail(410, 'Модель в корзине. Восстановите её в разделе «Модели».');
   return base;
 }
 function initializeFolders(base) {
@@ -167,16 +171,36 @@ function str(value, limit) {
   if (typeof value !== 'string' || value.length > limit) fail(400, 'Проверьте длину текстовых полей.');
   return value.trim();
 }
-function listModels() {
+function listModels(trashed = false) {
   const ids = fs.existsSync(modelsDir) ? fs.readdirSync(modelsDir).filter(id =>
     uuid.test(id) && fs.existsSync(specFile(path.join(modelsDir,id)))) : [];
-  return ['default', ...ids].map(id => {
-    const base = modelDirectory(id);
-    const profile = JSON.parse(fs.readFileSync(specFile(base), 'utf8'));
+  return ['default', ...ids].flatMap(id => {
+    const { base, profile } = modelRecord(id);
+    if (!!profile.trashedAt !== trashed) return [];
+    if (trashed) return { id, name: profile.name, count: profile.trashedCount, trashedAt: profile.trashedAt };
     const items = readItems(base);
     const portrait = items.find(i=>i.kind === 'photo' && i.file);
     return { id, name: profile.name, count: items.length, portrait: portrait?.id || '', updated: portrait?.updated || '' };
   });
+}
+function changeTrash(data, restore) {
+  const { id, name, confirm } = data;
+  if (confirm !== true || !id || typeof name !== 'string') fail(400, 'Подтвердите действие с моделью.');
+  const { base, profile } = modelRecord(id);
+  if (profile.name !== name || !!profile.trashedAt !== restore) fail(409, 'Данные модели изменились. Проверьте список моделей.');
+  if (restore) {
+    if (data.trashedAt !== profile.trashedAt) fail(409, 'Проверьте дату удаления модели.');
+    delete profile.trashedAt;
+    delete profile.trashedCount;
+  } else {
+    const count = readItems(base).length;
+    if (data.count !== count) fail(409, 'Количество материалов изменилось. Откройте подтверждение заново.');
+    profile.trashedAt = new Date().toISOString();
+    profile.trashedCount = count;
+  }
+  write(specFile(base), profile);
+  notifyArchiveChanged();
+  return { id, name, trashedAt: profile.trashedAt || null };
 }
 function save(base, data, entry, items) {
   const existing = entry?.item;
@@ -443,6 +467,7 @@ const server = http.createServer({ requestTimeout: 120000 }, async (req, res) =>
         return subscribe(req, res);
       }
       if (route === '/api/models') return reply(200, listModels());
+      if (route === '/api/models/trash') return reply(200, listModels(true));
       if (route === '/api/vault') {
         const base = modelDirectory(modelId);
         return reply(200, {
@@ -489,7 +514,8 @@ const server = http.createServer({ requestTimeout: 120000 }, async (req, res) =>
       return reply(200, { ok: true });
     }
     const itemRoute = route === '/api/items' || route.startsWith('/api/items/');
-    if (!itemRoute && !videoRoute && route !== '/api/model' && route !== '/api/models' && route !== '/api/favorites') fail(404, 'Материал не найден.');
+    const trashRoute = route === '/api/models/trash' || route === '/api/models/restore';
+    if (!itemRoute && !videoRoute && !trashRoute && route !== '/api/model' && route !== '/api/models' && route !== '/api/favorites') fail(404, 'Материал не найден.');
     if (updateBusy(readUpdateState().status)) {
       res.setHeader('Retry-After', '5');
       fail(503, 'Архив обновляется. Повторите сохранение через несколько секунд.');
@@ -503,6 +529,12 @@ const server = http.createServer({ requestTimeout: 120000 }, async (req, res) =>
     }
     archiveWritesInProgress++;
     writesArchive = true;
+    if (trashRoute) {
+      const data = await json(req, 4096);
+      if (!auth.hasSession(req)) fail(401, 'Войдите в архив.');
+      if (archiveWritesInProgress > 1) fail(409, 'Идёт сохранение. Попробуйте ещё раз через несколько секунд.');
+      return reply(200, changeTrash(data ?? {}, route === '/api/models/restore'));
+    }
     if (route === '/api/favorites') {
       const { id, enabled } = await json(req, 1024) ?? {};
       const login = auth.sessionLogin(req);

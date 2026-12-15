@@ -240,4 +240,30 @@ test('authenticated MP4 upload, live changes and streaming survive an archive re
   const afterRestart = await fetch(base + existingMedia + model, { headers: { Cookie: second } });
   assert.equal(afterRestart.status, 200);
   assert.deepEqual(Buffer.from(await afterRestart.arrayBuffer()), replacement);
+  const trash = '/api/models/trash';
+  const get = async route => (await fetch(base + route, { headers: { Cookie: second } })).json();
+  const target = { id, name: vault.model.name, count: vault.items.length, confirm: true };
+  assert.equal((await post(base, trash, target)).status, 401);
+  for (const invalid of [{name:'Other'}, {confirm:false}, {count:-1}]) {
+    assert.ok(!(await post(base, trash, {...target,...invalid}, first)).ok);
+  }
+  assert.equal((await post(base, endpoint, favorite, first)).status, 200);
+  assert.equal((await post(base, trash, target, first)).status, 200);
+  assert.deepEqual((await get('/api/models')).map(m=>m.id), ['default']);
+  const [removed] = await get(trash);
+  assert.equal(removed.id, id);
+  assert.equal((await fetch(base + existingMedia + model, { headers: { Cookie: second } })).status, 410);
+  assert.equal((await post(base, '/api/model'+model, {name:'Unexpected'}, second)).status, 410);
+  const starter = (await get('/api/models'))[0];
+  assert.equal((await post(base, trash, {...starter,confirm:true}, second)).status, 200);
+  events.close();
+  await archive.stop();
+  archive = await startArchive(env);
+  ({base} = archive);
+  assert.deepEqual(await get('/api/models'), []);
+  assert.equal((await get(trash)).length, 2);
+  assert.equal((await post(base, '/api/models/restore', {...removed,confirm:true}, second)).status, 200);
+  const restored = await (await fetch(base + '/api/vault'+model, {headers:{Cookie:first}})).json();
+  assert.deepEqual(restored, vault);
+  assert.deepEqual(Buffer.from(await (await fetch(base+existingMedia+model,{headers:{Cookie:first}})).arrayBuffer()),replacement);
 });

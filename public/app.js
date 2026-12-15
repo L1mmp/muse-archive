@@ -1,6 +1,7 @@
 const $ = s => document.querySelector(s);
 const h = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const paths = {
+  trash:'M3 6h18M9 6V3h6v3m-10 0 1 15h12l1-15m-9 4v7m4-7v7',
   heart:'M20 5a5.5 5.5 0 0 0-8 1 5.5 5.5 0 0 0-8-1c-4 4 0 9 8 16 8-7 12-12 8-16Z',
   map:'M5 5h4v4H5z M16 3h4v4h-4z M14 16h5v5h-5z M9 7l7-2 M8 9l7 8',
   folder:'M3 7a2 2 0 012-2h5l2 3h7a2 2 0 012 2v8a2 2 0 01-2 2H5a2 2 0 01-2-2z',
@@ -25,6 +26,7 @@ const types = {
  photo:['Мастер-фото','Мастер-фото'],lore:['Лор модели','Лор'],prompt:['Мастер-промпты','Промпт'],set:['Фотосеты','Фотосет'],post:['Посты','Пост'],idea:['Идеи','Идея'],video:['Видео','Видео']
 };
 let favorites=new Set();
+let emptyArchive=false, pendingSwitch=false;
 const libraryState = new Map();
 let items=[], model={}, zoom=1, timer, resize;
 let authGeneration=0, loadQueue=Promise.resolve(), catalogueRequest=0;
@@ -61,9 +63,33 @@ function load(live=false){
   const generation=authGeneration;
   const task=loadQueue.catch(()=>{}).then(async ()=>{
     if(generation!==authGeneration) return;
-    const snapshot=await api('/api/vault');
+    let snapshot;
+    try {
+      snapshot=await api('/api/vault');
+    } catch(error) {
+      if(error.status!==410) throw error;
+      if(generation!==authGeneration) return;
+      if(dialog.open && !emptyArchive) {
+        pendingSwitch=true;
+        return;
+      }
+      const active=await api('/api/models');
+      if(generation!==authGeneration) return;
+      const destination=['models','trash'].includes(route())?route():'overview';
+      if(active.length) {
+        location.replace(modelUrl('/#'+destination,active[0].id));
+        return;
+      }
+      if(modelId!=='default') {
+        location.replace(destination==='trash'?'/#trash':'/#models');
+        return;
+      }
+      snapshot={model:{},items:[]};
+    }
     if(generation!==authGeneration) return;
     const initial=$('.masthead').hidden;
+    emptyArchive=!snapshot.model.name;
+    pendingSwitch=false;
     const changed=JSON.stringify(snapshot.items)!==JSON.stringify(items) ||
       JSON.stringify(snapshot.model)!==JSON.stringify(model);
     const saved = new Set(snapshot.favorites || []);
@@ -73,7 +99,7 @@ function load(live=false){
     $('.masthead').hidden=false;
     if(initial || changed || !live) render(!initial);
     else if(favoritesChanged) refreshFavorites();
-    else if(route()==='models') catalogue();
+    else if(route()==='models' || route()==='trash') catalogue();
     if(changed) $('#query')?.dispatchEvent(new Event('input'));
     if(initial) {
       connectEvents();
@@ -127,6 +153,7 @@ function connectEvents(){
 }
 function showLogin(){
   authGeneration++;
+  emptyArchive=pendingSwitch=false;
   favorites.clear();
   libraryState.clear();
   events?.close();
@@ -174,6 +201,8 @@ function revealCurrent(nav) {
     nav.scrollLeft+=box.left-viewport.left-(viewport.width-box.width)/2;
 }
 function navigation() {
+  for(const id of ['#avatar','#find','#tabs']) $(id).hidden=emptyArchive;
+  $('.brand').href=emptyArchive?'#models':'#overview';
   const section = route().split('/')[0];
   const active = ['folder','item'].includes(section) ? 'library' : section;
   const tabs = { overview:'Обзор', guide:'Чеклист', map:'Карта связей', library:'Материалы', favorites:'Избранное', spec:'Мастер-спека' };
@@ -195,14 +224,59 @@ function createModel() {
     location.assign(modelUrl('/#overview',created.id));
   });
 }
+function confirmTrash(m) {
+  panel('Переместить модель в корзину?',`<form id="form" class="trash-form">
+    <p><strong>${h(m.name)}</strong> · Материалов в архиве — ${m.count}</p>
+    <p>Модель исчезнет из списка у обоих пользователей. Все файлы, связи и избранное сохранятся. Вернуть модель можно в разделе «Модели» → «Корзина».</p>
+    <label>Для подтверждения введите имя модели<input name="name" required autocomplete="off" spellcheck="false" maxlength="160"></label>
+    <label class="check"><input type="checkbox" name="confirm" required>Скрыть модель для обоих пользователей</label>
+    <div id="error" role="alert"></div><div class="formfoot"><button type="button" class="secondary" id="cancel-trash">Отмена</button>
+    <button class="primary" type="submit" disabled>В корзину</button></div></form>`);
+  const form=$('#form');
+  $('#cancel-trash').onclick=()=>dialog.close();
+  form.oninput=()=>{
+    form.querySelector('[type=submit]').disabled=saving>0 || form.elements.name.value!==m.name || !form.elements.confirm.checked;
+  };
+  submit(data=>api('/api/models/trash',{
+    id:m.id,name:data.get('name'),count:m.count,confirm:data.has('confirm')
+  },{useModel:false}),()=>{
+    notice('Модель перемещена в корзину');
+    refreshLive();
+  });
+}
+function trashList(container,models){
+  models.sort((a,b)=>b.trashedAt.localeCompare(a.trashedAt));
+  container.innerHTML=models.map(m=>`<div class="trash-row">
+    <div><strong>${h(m.name)}</strong><small>В корзине с ${stamp(m.trashedAt)} · Материалов — ${m.count}</small></div>
+    <button class="secondary" data-restore="${h(m.id)}">${ico('refresh',15)}Восстановить</button>
+    </div>`).join('') || '<p class="empty">Корзина пуста.</p>';
+  container.onclick=async event=>{
+    const button=event.target.closest('[data-restore]');
+    if(!button || button.disabled) return;
+    const m=models.find(i=>i.id===button.dataset.restore);
+    button.disabled=true;
+    try {
+      await api('/api/models/restore',{id:m.id,name:m.name,trashedAt:m.trashedAt,confirm:true},{useModel:false});
+      notice('Модель восстановлена');
+      location.hash='models';
+      refreshLive();
+    } catch(error) { button.disabled=false; notice(error.message); }
+  };
+}
 async function catalogue() {
   const container = $('#model-list');
   if(!container) return;
   const request = ++catalogueRequest;
-  $('#new-model').onclick = createModel;
+  const trash=route()==='trash';
+  if(!trash) $('#new-model').onclick = createModel;
   try {
-    const models = await api('/api/models');
+    const models = await api(trash?'/api/models/trash':'/api/models',undefined,{useModel:false});
     if (!container.isConnected || request!==catalogueRequest) return;
+    if(trash) return trashList(container,models);
+    container.onclick=event=>{
+      const button=event.target.closest('[data-trash]');
+      if(button) confirmTrash(models.find(m=>m.id===button.dataset.trash));
+    };
     models.sort((a,b)=>Number(b.id===modelId)-Number(a.id===modelId) || a.name.localeCompare(b.name,'ru'));
     const input = $('#model-search');
     function filter() {
@@ -210,8 +284,9 @@ async function catalogue() {
       container.innerHTML = models.filter(m=>m.name.toLocaleLowerCase().includes(query)).map(m=>{
         const portrait = m.portrait ? `<img loading="lazy" src="${h(imageUrl({id:m.portrait,updated:m.updated},m.id))}" alt="">` : ico('person',42);
         const current = m.id === modelId ? '<small class="status"><i></i>Текущая</small>' : '';
-        return `<a class="model-card" href="${modelUrl('/#overview',m.id)}"><div class="model-cover">${portrait}${current}</div><div class="model-caption"><strong>${h(m.name)}</strong>${ico('arrow',15)}<small>Материалов · ${m.count}</small></div></a>`;
-      }).join('') || '<p class="empty">Моделей с таким именем нет.</p>';
+        return `<article class="model-entry"><a class="model-card" href="${modelUrl('/#overview',m.id)}"><div class="model-cover">${portrait}${current}</div><div class="model-caption"><strong>${h(m.name)}</strong>${ico('arrow',15)}<small>Материалов · ${m.count}</small></div></a>
+          <button class="iconbtn move-trash" data-trash="${h(m.id)}" aria-label="Переместить ${h(m.name)} в корзину" title="Переместить в корзину">${ico('trash',16)}</button></article>`;
+      }).join('') || (models.length?'<p class="empty">Моделей с таким именем нет.</p>':'<p class="empty">Нет активных моделей. Создайте модель или восстановите её из корзины.</p>');
     }
     input.oninput = filter;
     filter();
@@ -434,11 +509,12 @@ function detail(i){
 }
 function render(live=false){
  resize?.disconnect();
+ if(emptyArchive && !['models','trash'].includes(route())) history.replaceState(null,'','/#models');
  navigation();
  const r=route(), id=r.split('/')[1], i=items.find(n=>n.id===id);
  const video=live && r.startsWith('item/') && $('#item-video');
  const sameVideo=video && video.dataset.item===id && i?.kind==='video' && video.dataset.file===i.file;
- if(live && r==='models' && $('#model-list')) { catalogue(); return; }
+ if(live && ['models','trash'].includes(r) && $('#model-list') && $('#model-list').dataset.view===r) { catalogue(); return; }
  if(video && video.dataset.item===id && !sameVideo && isPlaying(video)){
    refreshAfterVideo=true;
    return;
@@ -447,7 +523,11 @@ function render(live=false){
  const previousView=live && r==='map' && $('#viewport');
  const previousScroll=previousView && [previousView.scrollLeft,previousView.scrollTop];
  let html='', title='';
- if(r==='models'){title='Модели';html=pageHead(title,`<button id="new-model" class="primary">${ico('plus',15)}Новая модель</button>`)+`<label class="catalog-search">${ico('search',16)}<input type="search" id="model-search" aria-label="Поиск моделей" placeholder="Найти модель по имени"></label><div class="model-list" id="model-list" aria-live="polite"></div>`;}
+ if(r==='models'){title='Модели';html=pageHead(title,`<button id="new-model" class="primary">${ico('plus',15)}Новая модель</button>`)+`<div class="catalog-tools"><label class="catalog-search">${ico('search',16)}<input type="search" id="model-search" aria-label="Поиск моделей" placeholder="Найти модель по имени"></label><a class="secondary" href="#trash">${ico('trash',16)}Корзина</a></div><div class="model-list" id="model-list" data-view="models" aria-live="polite"></div>`;}
+ else if(r==='trash'){
+   title='Корзина';
+   html=`<a class="back" href="#models">‹ &nbsp; Все модели</a>`+pageHead(title)+'<p class="trash-note">Модели хранятся здесь бессрочно. Восстановленная модель снова появится у обоих пользователей со всеми материалами.</p><div id="model-list" data-view="trash" aria-live="polite"></div>';
+ }
  else if(r==='guide'){document.title='Чеклист · Muse Archive';guide(live);return;}
  else if(r==='overview'){title='Обзор архива';html=overview();}
  else if(r==='map'){
@@ -477,7 +557,7 @@ function render(live=false){
    if(selection){$('#filter').focus({preventScroll:true});$('#filter').setSelectionRange(...selection);}
  }
  if($('#add'))$('#add').onclick=()=>editItem();
- if(r==='models')catalogue();
+ if(r==='models'||r==='trash')catalogue();
  if(r==='map'){
    graph();
    if(previousScroll) $('#viewport').scrollTo(...previousScroll);
@@ -691,6 +771,7 @@ document.addEventListener('focusout',()=>{
 });
 reducedMotion.addEventListener('change',syncPreviewMotion);
 dialog.addEventListener('close',()=>{
+  if(pendingSwitch) refreshLive();
   dialog.classList.remove('viewer');
   dialog.onkeydown=null;
   syncVideoPreviews();
@@ -927,7 +1008,7 @@ function editItem(i){
 const shortcut = /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘ K' : 'Ctrl K';
 $('#find').innerHTML=ico('search',15)+'<span>Поиск</span><kbd>'+shortcut+'</kbd>';
 window.addEventListener('keydown',event=>{
-  if(!$('.masthead').hidden && (event.metaKey||event.ctrlKey)&&event.key.toLowerCase()==='k'){
+  if(!emptyArchive && !$('.masthead').hidden && (event.metaKey||event.ctrlKey)&&event.key.toLowerCase()==='k'){
     event.preventDefault();
     if(!dialog.open)search();
     else $('#query')?.focus();
