@@ -13,7 +13,7 @@
       function apply() {
         const theme = ['light', 'dark'].includes(choice) ? choice : system.matches ? 'dark' : 'light';
         document.documentElement.dataset.theme = theme;
-        document.querySelector('meta[name="theme-color"]').content = theme === 'dark' ? '#000000' : '#fafafa';
+        document.querySelector('meta[name="theme-color"]').content = theme === 'dark' ? '#141414' : '#f7f6f2';
         const button = document.getElementById('theme-toggle');
         if (button) {
           button.setAttribute('aria-pressed', String(theme === 'dark'));

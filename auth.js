@@ -60,7 +60,15 @@ export function provisionAccounts(env) {
 export function createAuth(secure) {
   const db = openDatabase();
   const findAccount = db.prepare('SELECT salt, password_hash FROM accounts WHERE login = ?');
-  const findSession = db.prepare('SELECT 1 FROM sessions WHERE token_hash = ? AND expires_at > ?');
+  db.exec(`CREATE TABLE IF NOT EXISTS favorites (
+    login TEXT NOT NULL REFERENCES accounts(login),
+    model TEXT NOT NULL, item TEXT NOT NULL,
+    PRIMARY KEY (login, model, item)
+  ) STRICT`);
+  const findSession = db.prepare('SELECT login FROM sessions WHERE token_hash = ? AND expires_at > ?');
+  const listFavorites = db.prepare('SELECT item FROM favorites WHERE login = ? AND model = ?');
+  const addFavorite = db.prepare('INSERT OR IGNORE INTO favorites VALUES (?, ?, ?)');
+  const removeFavorite = db.prepare('DELETE FROM favorites WHERE login = ? AND model = ? AND item = ?');
   const insertSession = db.prepare('INSERT INTO sessions VALUES (?, ?, ?)');
   const deleteSession = db.prepare('DELETE FROM sessions WHERE token_hash = ?');
   const pruneSessions = db.prepare('DELETE FROM sessions WHERE expires_at <= ?');
@@ -80,9 +88,18 @@ export function createAuth(secure) {
   }
 
   return {
-    hasSession(req) {
+    sessionLogin(req) {
       const token = requestToken(req);
-      return !!token && !!findSession.get(tokenHash(token), now());
+      return token && findSession.get(tokenHash(token), now())?.login;
+    },
+    hasSession(req) {
+      return !!this.sessionLogin(req);
+    },
+    favorites(login, model) {
+      return listFavorites.all(login, model).map(row => row.item);
+    },
+    setFavorite(login, model, item, enabled) {
+      return (enabled ? addFavorite : removeFavorite).run(login, model, item).changes;
     },
     login(data) {
       const time = now();

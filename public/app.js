@@ -1,6 +1,7 @@
 const $ = s => document.querySelector(s);
 const h = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const paths = {
+  heart:'M20 5a5.5 5.5 0 0 0-8 1 5.5 5.5 0 0 0-8-1c-4 4 0 9 8 16 8-7 12-12 8-16Z',
   map:'M5 5h4v4H5z M16 3h4v4h-4z M14 16h5v5h-5z M9 7l7-2 M8 9l7 8',
   folder:'M3 7a2 2 0 012-2h5l2 3h7a2 2 0 012 2v8a2 2 0 01-2 2H5a2 2 0 01-2-2z',
   photo:'M4 4h16v16H4z M4 16l5-5 4 4 3-3 4 4 M15 8h.1',
@@ -23,6 +24,8 @@ const ico = (name, size=18) => `<svg aria-hidden="true" width="${size}" height="
 const types = {
  photo:['Мастер-фото','Мастер-фото'],lore:['Лор модели','Лор'],prompt:['Мастер-промпты','Промпт'],set:['Фотосеты','Фотосет'],post:['Посты','Пост'],idea:['Идеи','Идея'],video:['Видео','Видео']
 };
+let favorites=new Set();
+const libraryState = new Map();
 let items=[], model={}, zoom=1, timer, resize;
 let authGeneration=0, loadQueue=Promise.resolve(), catalogueRequest=0;
 let events, serverRevision, pollTimer, refreshRequested=false, refreshing=false, refreshFailed=false;
@@ -63,9 +66,13 @@ function load(live=false){
     const initial=$('.masthead').hidden;
     const changed=JSON.stringify(snapshot.items)!==JSON.stringify(items) ||
       JSON.stringify(snapshot.model)!==JSON.stringify(model);
+    const saved = new Set(snapshot.favorites || []);
+    const favoritesChanged = saved.size!==favorites.size || [...saved].some(id=>!favorites.has(id));
+    favorites=saved;
     ({items,model}=snapshot);
     $('.masthead').hidden=false;
     if(initial || changed || !live) render(!initial);
+    else if(favoritesChanged) refreshFavorites();
     else if(route()==='models') catalogue();
     if(changed) $('#query')?.dispatchEvent(new Event('input'));
     if(initial) {
@@ -120,6 +127,8 @@ function connectEvents(){
 }
 function showLogin(){
   authGeneration++;
+  favorites.clear();
+  libraryState.clear();
   events?.close();
   events=serverRevision=undefined;
   clearInterval(pollTimer);
@@ -128,6 +137,7 @@ function showLogin(){
   dialog.close();
   $('.masthead').hidden=true;
   $('#avatar').replaceChildren();
+  revealCurrent($('#tabs'));
   $('#project span').textContent='Модели';
   $('#panel').replaceChildren();
   stillCache.clear();
@@ -135,10 +145,12 @@ function showLogin(){
   items=[];
   model={};
   document.title='Вход · Muse Archive';
-  $('#main').innerHTML=`<section class="signin box"><h1>Muse Archive</h1>
+  $('#main').innerHTML=`<section class="signin">
+    <div class="print" aria-hidden="true">${lineArt()}<span>Muse<br><em>Archive</em></span></div>
+    <div class="signin-fields"><div class="wordmark">${$('.brand').innerHTML}</div><h1>Вход в архив</h1>
     <form id="signin"><label>Логин<input name="login" autocomplete="username" required maxlength="128"></label>
     <label>Пароль<input name="password" type="password" autocomplete="current-password" required maxlength="1024"></label>
-    <div role="alert" id="signin-error"></div><button class="primary" type="submit">Войти</button></form></section>`;
+    <div role="alert" id="signin-error"></div><button class="primary" type="submit">Войти ${ico('arrow',17)}</button></form></div></section>`;
   syncVideoPreviews();
   const form=$('#signin'), button=form.querySelector('button');
   form.onsubmit=async event=>{
@@ -154,10 +166,17 @@ function showLogin(){
     } finally { button.disabled=false; }
   };
 }
+function revealCurrent(nav) {
+  const current=nav?.querySelector('[aria-current]');
+  if(!current || nav.scrollWidth<=nav.clientWidth) return;
+  const box=current.getBoundingClientRect(), viewport=nav.getBoundingClientRect();
+  if(box.left<viewport.left || box.right>viewport.right)
+    nav.scrollLeft+=box.left-viewport.left-(viewport.width-box.width)/2;
+}
 function navigation() {
   const section = route().split('/')[0];
   const active = ['folder','item'].includes(section) ? 'library' : section;
-  const tabs = { overview:'Обзор', guide:'Чеклист', map:'Карта связей', library:'Материалы', spec:'Мастер-спека' };
+  const tabs = { overview:'Обзор', guide:'Чеклист', map:'Карта связей', library:'Материалы', favorites:'Избранное', spec:'Мастер-спека' };
   $('#tabs').innerHTML = Object.entries(tabs).map(([id,title]) => `<a href="#${id}" ${id===active?'aria-current="page"':''}>${title}</a>`).join('');
   $('#project span').textContent = model.name || 'Модели';
   $('#project').setAttribute('aria-label','Переключить модель. '+(model.name || 'Все модели'));
@@ -204,40 +223,106 @@ function folders(active='') {
   return `<nav class="folders" aria-label="Папки архива">${Object.entries(types).map(([k,t]) => `<a data-kind="${k}" href="#folder/${k}" ${active===k?'aria-current="page"':''}>${ico(k,15)}<span>${t[0]}</span><small>${items.filter(i=>i.kind===k).length}</small></a>`).join('')}</nav>`;
 }
 const dateFormat = new Intl.DateTimeFormat('ru-RU', {day:'2-digit',month:'2-digit',year:'numeric'});
-const shortTime = new Intl.DateTimeFormat('ru-RU', {hour:'2-digit',minute:'2-digit'});
 function stamp(value) {
   const d = new Date(value);
-  return Number.isNaN(d.getTime()) ? '—' : `${dateFormat.format(d)} · ${shortTime.format(d)}`;
+  return Number.isNaN(d.getTime()) ? '—' : dateFormat.format(d);
 }
-function recentList(sorted) {
-  return `<div class="recent">${sorted.slice(0,5).map(i=>`<a href="#item/${i.id}" class="row" data-kind="${i.kind}">${videoPreview(i) || badge(i.kind)}<span><b>${h(i.title)}</b><small>${types[i.kind][1]}</small></span><time datetime="${h(i.updated)}">${stamp(i.updated)}</time>${ico('right',13)}</a>`).join('') || '<p class="empty">В архиве пока нет материалов.</p>'}</div>`;
+function displayTitle(i) {
+  const match=i.kind==='video' && /^hf_(\d{4})(\d{2})(\d{2})_(\d{2})(\d{2})(\d{2})_[a-f0-9-]{36}(?:\.mp4)?$/i.exec(i.title);
+  if(!match) return i.title;
+  const [,year,month,day,hour,minute,second]=match;
+  return `${day}.${month}.${year} · ${hour}:${minute}:${second}`;
 }
+function lineArt(){
+  return `<svg viewBox="0 0 500 520" preserveAspectRatio="xMidYMid slice" focusable="false">${Array.from({length:42},(_,n)=>
+    `<ellipse cx="${267+1.6*n}" cy="${288+2*n}" rx="${140+n*2.7}" ry="${262+n*.7}" transform="rotate(${n*2.4-40} 280 300)" fill="none" stroke="currentColor" stroke-width="1"/>`).join('')}</svg>`;
+}
+function favoriteButton(id){
+  const on=favorites.has(id);
+  return `<button type="button" class="favorite" data-favorite="${h(id)}" aria-pressed="${on}" aria-label="В избранном" title="${on?'Убрать из избранного':'В избранное'}">${ico('heart',17)}</button>`;
+}
+function refreshFavorites(){
+  for(const button of document.querySelectorAll('[data-favorite]')){
+    const on=favorites.has(button.dataset.favorite);
+    button.setAttribute('aria-pressed',String(on));
+    button.title=on?'Убрать из избранного':'В избранное';
+  }
+  if(route()==='favorites') drawLibrary();
+}
+document.addEventListener('click',async event=>{
+  const button=event.target.closest('[data-favorite]');
+  if(!button || button.disabled) return;
+  const id=button.dataset.favorite, enabled=!favorites.has(id), generation=authGeneration;
+  button.disabled=true;
+  try {
+    await api('/api/favorites',{id,enabled});
+    if(generation!==authGeneration) return;
+    if(enabled) favorites.add(id); else favorites.delete(id);
+    refreshFavorites();
+    notice(enabled?'Добавлено в избранное':'Удалено из избранного');
+  } catch(error) { if(error.status!==401) notice(error.message); }
+  finally {button.disabled=false;}
+});
 function overview(){
-  const photo = cover();
-  const sorted = [...items].sort((a,b)=>Date.parse(b.updated)-Date.parse(a.updated));
-  const stats = [
-    ['library','layers','Материалы',items.length],
-    ['map','link','Связи материалов',items.reduce((sum,i)=>sum+i.links.length,0)],
-    ['folder/set','set','Фотосеты',items.filter(i=>i.kind==='set').length]
+  const photo=cover();
+  const recent=[...items].sort((a,b)=>Date.parse(b.updated)-Date.parse(a.updated)).slice(0,6);
+  const stats=[
+    ['library','Материалов',items.length],
+    ['folder/set','Фотосетов',items.filter(i=>i.kind==='set').length],
+    ['map','Связей',items.reduce((sum,i)=>sum+i.links.length,0)]
   ];
-  return pageHead('Обзор архива',addButton()) + `<section class="profile">
-    <div class="preview">${photo?`<a href="#item/${photo.id}" aria-label="Открыть мастер-портрет"><img src="${imageUrl(photo)}" alt="${h(photo.title)}"></a>`:ico('person',52)}</div>
-    <div class="profile-copy"><div class="profile-meta"><span>${ico('person',13)} Профиль модели</span><span class="status"><i></i>Локальный архив</span></div>
-    <h2>${h(model.name)}</h2><p>${h(model.body)}</p>
-    <div class="profile-actions"><a class="primary" href="#map">${ico('map',15)}Карта связей</a><a class="secondary" href="#spec">Мастер-спека ${ico('arrow',14)}</a></div></div></section>
-    <section class="metrics" aria-label="Статистика архива">${stats.map(([url,icon,label,value])=>`<a href="#${url}"><span>${ico(icon,15)}${label}</span><strong>${value}</strong>${ico('arrow',14)}</a>`).join('')}</section>
-    <div class="lower-grid"><section class="box"><div class="panelhead"><h2>Последние материалы</h2><a href="#library">Все материалы ${ico('right',13)}</a></div>${recentList(sorted)}</section><section class="box"><div class="panelhead"><h2>Папки</h2>${ico('folder',16)}</div>${folders()}</section></div>`;
+  return `<section class="profile">
+    <div class="profile-copy">
+      <a class="eyebrow" href="#models">Модели ${ico('right',12)} Профиль</a>
+      <h1>${h(model.name)}</h1>${model.body?`<p>${h(model.body)}</p>`:''}
+      <div class="profile-actions">${addButton()}<a class="secondary" href="#spec">Мастер-спека ${ico('arrow',15)}</a></div>
+      <div class="metrics">${stats.map(([url,label,value])=>`<a href="#${url}"><span>${label}</span><strong>${value}</strong></a>`).join('')}</div>
+    </div>
+    ${photo?`<a class="preview" href="#item/${photo.id}" aria-label="Открыть мастер-фото"><img src="${imageUrl(photo)}" alt="${h(photo.title)}"><span>${ico('arrow',17)}</span></a>`:`<div class="print" aria-hidden="true">${lineArt()}</div>`}
+    </section>
+    <div class="lower-grid"><section><div class="panelhead"><h2>Последние материалы</h2><a href="#library">Все материалы ${ico('arrow',15)}</a></div>
+    ${cards(recent,false,true)}</section>
+    <section class="box directory"><div class="panelhead"><h2>Папки</h2>${ico('folder',18)}</div>${folders()}</section></div>`;
 }
-function cards(list, inVideoFolder=false) {
+function cards(list, inVideoFolder=false, gallery=false) {
+  const tiles=gallery || inVideoFolder;
   const entries = list.map(i=>{
     const photos = i.kind === 'set' ? frames(i) : [];
     const preview = photos.length
       ? `<span class="filmstrip">${photos.slice(0,3).map(p=>`<img src="${h(p.url)}" loading="lazy" alt="">`).join('')}</span>`
-      : videoPreview(i,inVideoFolder) || (i.file ? `<img src="${imageUrl(i)}" alt="">` : badge(i.kind,22));
+      : videoPreview(i,inVideoFolder) || (i.file ? `<img src="${imageUrl(i)}" loading="lazy" alt="">` : badge(i.kind,22));
     const subtitle = types[i.kind][1] + (i.kind === 'set' ? ' · '+photos.length+' фото' : '');
-    return `<a class="card" data-kind="${i.kind}" href="#item/${i.id}">${preview}<span><small>${subtitle}</small><b>${h(i.title)}</b></span>${ico('right',14)}</a>`;
+    const media=photos.length || i.file;
+    const visual=tiles && !media && !inVideoFolder ? `<span class="paper">${badge(i.kind,22)}<span>${h(i.body || i.url || i.title)}</span></span>` : preview;
+    const title=displayTitle(i);
+    const date=tiles && title===i.title ? `<time datetime="${h(i.updated)}">${stamp(i.updated)}</time>` : '';
+    return `<article class="entry" data-kind="${i.kind}"><a class="card" href="#item/${i.id}" title="${h(i.title)}">${visual}<span class="caption"><small>${subtitle}${date}</small><b>${h(title)}</b></span></a>${favoriteButton(i.id)}</article>`;
   });
-  return `<div class="cards${inVideoFolder?' video-cards':''}">${entries.join('') || '<p class="empty">Пока пусто. Добавьте первый материал.</p>'}</div>`;
+  return `<div class="cards${tiles?' tiles':''}${inVideoFolder?' video-cards':''}">${entries.join('') || '<p class="empty">Пока пусто. Добавьте первый материал.</p>'}</div>`;
+}
+function library(title,kind){
+  const key=route();
+  if(!libraryState.has(key)) libraryState.set(key,{query:'',sort:'new'});
+  const state=libraryState.get(key);
+  return pageHead(title,addButton())+`<div class="library-layout">
+    <section><div class="toolbar"><label>${ico('search',17)}<input type="search" id="filter" placeholder="Поиск в разделе" aria-label="Поиск в разделе" value="${h(state.query)}"></label>
+    <select id="sort" aria-label="Сортировка">${[['new','Сначала новые'],['old','Сначала старые'],['title','По названию']].map(([value,label])=>`<option value="${value}" ${state.sort===value?'selected':''}>${label}</option>`).join('')}</select></div>
+    <div id="library-list"></div></section>
+    <section class="box directory"><div class="panelhead"><h2>Папки</h2><a href="#library">Все ${ico('arrow',14)}</a></div>${folders(kind)}</section></div>`;
+}
+function drawLibrary(){
+  const target=$('#library-list');
+  if(!target) return;
+  const key=route(), state=libraryState.get(key);
+  if(!state) return;
+  const kind=key.split('/')[1];
+  const query=state.query.trim().toLocaleLowerCase('ru');
+  const list=items.filter(i=>(!kind || i.kind===kind) && (key!=='favorites'||favorites.has(i.id)) &&
+    (!query || [i.title,displayTitle(i),i.body,i.url].join(' ').toLocaleLowerCase('ru').includes(query)));
+  list.sort((a,b)=>state.sort==='title'?displayTitle(a).localeCompare(displayTitle(b),'ru',{numeric:true}):
+    (Date.parse(b.updated)-Date.parse(a.updated))*(state.sort==='new'?1:-1));
+  target.innerHTML=list.length?cards(list,kind==='video',true):`<p class="empty">${query?'Ничего не найдено. Измените запрос.':key==='favorites'?'Нажмите на сердце рядом с материалом, чтобы сохранить его здесь.':'В этой папке пока нет материалов.'}</p>`;
+  syncVideoPreviews();
 }
 function heading(s,sub=''){return `<div class="section-head"><div><h2>${h(s)}</h2>${sub?`<p>${h(sub)}</p>`:''}</div></div>`;}
 const editButton = '<button class="secondary" id="edit">'+ico('pen',15)+'Редактировать</button>';
@@ -332,8 +417,10 @@ function relatedItems(i){
  return heading('Связанные материалы')+(linked.length?cards(linked):'<p>Связей пока нет.</p>');
 }
 function detailInfo(i){
- const download=hasVideoFile(i)
-   ? `<a class="secondary" href="${videoUrl(i)}" download="${h(i.title.replace(/\.mp4$/i,'')+'.mp4')}">Скачать MP4</a>` : '';
+ const video=hasVideoFile(i);
+ const extension=i.file?.split('.').pop();
+ const download=i.file && i.kind!=='set'
+   ? `<a class="secondary" href="${video?videoUrl(i):imageUrl(i)}" download="${h(i.title.replace(/\.(mp4|png|jpe?g|webp)$/i,'')+'.'+extension)}">${video?'Скачать MP4':'Скачать оригинал'}</a>` : '';
  return `<p class="bodytext">${h(i.body)}</p><div class="detail-actions">${i.kind==='prompt'?'<button class="secondary" id="copyPrompt">'+ico('copy',15)+'Копировать промпт</button>':''}${i.url?`<a class="secondary" href="${h(i.url)}" target="_blank" rel="noopener noreferrer">Открыть источник ${ico('arrow',15)}</a>`:''}${download}<button class="secondary" id="share">${ico('link',15)}Ссылка на материал</button></div>`;
 }
 function detailMedia(i){
@@ -343,7 +430,7 @@ function detailMedia(i){
  return `<img class="full-image" src="${imageUrl(i)}" alt="${h(i.title)}">`;
 }
 function detail(i){
- return `<a class="back" href="#folder/${i.kind}">‹ &nbsp; ${types[i.kind][0]}</a><div class="detail" data-kind="${i.kind}"><div class="detail-head">${badge(i.kind)}<small>${types[i.kind][1]}</small>${editButton}${addButton()}</div><h1 id="item-title">${h(i.title)}</h1>${detailMedia(i)}<div id="item-info">${detailInfo(i)}</div></div><div id="item-related">${relatedItems(i)}</div>`;
+ return `<a class="back" href="#folder/${i.kind}">‹ &nbsp; ${types[i.kind][0]}</a><div class="detail" data-kind="${i.kind}"><div class="detail-head">${badge(i.kind)}<small>${types[i.kind][1]}</small>${favoriteButton(i.id)}${editButton}${addButton()}</div><h1 id="item-title">${h(i.title)}</h1>${detailMedia(i)}<div id="item-info">${detailInfo(i)}</div></div><div id="item-related">${relatedItems(i)}</div>`;
 }
 function render(live=false){
  resize?.disconnect();
@@ -367,15 +454,28 @@ function render(live=false){
  title='Карта модели';html=pageHead('Карта связей',addButton())+`<section class="graphsection"><div class="graphframe"><div class="graphinfo"><b></b> ${items.length+1} узлов</div><div id="viewport"><div id="paper"></div></div><div class="controls"><button id="minus" aria-label="Уменьшить">${ico('minus',15)}</button><span id="scale"></span><button id="plus" aria-label="Увеличить">${ico('plus',15)}</button><button id="fit" title="Вписать граф" aria-label="Вписать граф">${ico('fit',15)}</button></div></div></section>`;
  }else if(r==='spec'){title='Мастер-спека';html=`<div class="detail"><div class="detail-head">${ico('spec')}<small>Мастер-спека</small>${editButton}${addButton()}</div><h1>${h(model.name)}</h1><p class="bodytext">${h(model.body)}</p></div>${heading('Мастер-промпты')}${cards(items.filter(i=>i.kind==='prompt'))}${heading('Референсы и лор')}${cards(items.filter(i=>['photo','lore'].includes(i.kind)))}`;
  }else if(r.startsWith('item/')&&i){title=i.title;if(!sameVideo)html=detail(i);}
- else if(r==='library'||(r.startsWith('folder/')&&types[id])){title=r==='library'?'Все материалы':types[id][0];html=pageHead(title,addButton())+`<div class="library-layout"><section>${cards(items.filter(i=>r==='library'||i.kind===id),id==='video')}</section><section class="box"><div class="panelhead"><h2>Папки</h2><a href="#library">Все</a></div>${folders(id)}</section></div>`;}
+ else if(r==='library'||r==='favorites'||(r.startsWith('folder/')&&types[id])){
+   title=r==='library'?'Все материалы':r==='favorites'?'Избранное':types[id][0];
+   html=library(title,id);
+ }
  else {title='Материал не найден';html=heading(title)+'<a href="#map">К карте модели</a>';}
  document.title=title+' · Muse Archive';
+ const filter=live && $('#filter');
+ const selection=filter && document.activeElement===filter ? [filter.selectionStart,filter.selectionEnd] : null;
  if(sameVideo){
    $('#item-title').textContent=i.title;
    video.setAttribute('aria-label',i.title);
    $('#item-info').innerHTML=detailInfo(i);
    $('#item-related').innerHTML=relatedItems(i);
  }else $('#main').innerHTML=html;
+ if($('#library-list')){
+   const state=libraryState.get(r);
+   $('#filter').oninput=e=>{state.query=e.target.value;drawLibrary();};
+   $('#sort').onchange=e=>{state.sort=e.target.value;drawLibrary();};
+   drawLibrary();
+   revealCurrent($('.library-layout .folders'));
+   if(selection){$('#filter').focus({preventScroll:true});$('#filter').setSelectionRange(...selection);}
+ }
  if($('#add'))$('#add').onclick=()=>editItem();
  if(r==='models')catalogue();
  if(r==='map'){

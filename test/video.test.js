@@ -205,6 +205,17 @@ test('authenticated MP4 upload, live changes and streaming survive an archive re
   const linkOnlyItem = await linkOnly.json();
   assert.equal(await events.next(), instance + ':7');
 
+  const favorite = { id: linkedItem.id, enabled: true };
+  const endpoint = '/api/favorites' + model;
+  assert.equal((await post(base, endpoint, favorite)).status, 401);
+  assert.equal((await post(base, '/api/favorites', favorite, first)).status, 404);
+  assert.equal((await post(base, endpoint, { ...favorite, enabled: 'yes' }, first)).status, 400);
+  assert.equal((await post(base, endpoint, favorite, first)).status, 200);
+  assert.equal(await events.next(), instance + ':8');
+  assert.equal((await post(base, endpoint, favorite, first)).status, 200);
+  const otherVault = await fetch(base + '/api/vault' + model, { headers: { Cookie: second } });
+  assert.deepEqual((await otherVault.json()).favorites, []);
+
   const videoDir = path.join(env.MODEL_VAULT_DIR, 'models', id, 'videos');
   assert.deepEqual((await readdir(videoDir)).sort(), [created.id, linkedItem.id, linkOnlyItem.id].sort());
   assert.deepEqual((await readdir(path.join(videoDir, linkedItem.id))).sort(), [replacedItem.file, 'item.json'].sort());
@@ -219,6 +230,10 @@ test('authenticated MP4 upload, live changes and streaming survive an archive re
   const checked = await fetch(base + '/api/vault' + model, { headers: { Cookie: first } });
   assert.equal(checked.status, 200);
   const vault = await checked.json();
+  assert.deepEqual(vault.favorites, [linkedItem.id]);
+  assert.equal((await post(base, endpoint, { ...favorite, enabled: false }, first)).status, 200);
+  const refreshed = await fetch(base + '/api/vault' + model, { headers: { Cookie: first } });
+  assert.deepEqual((await refreshed.json()).favorites, []);
   assert.equal(vault.model.body, 'Updated profile');
   assert.deepEqual(vault.items.find(item => item.id === linkedItem.id), replacedItem);
   assert.deepEqual(vault.items.find(item => item.id === linkOnlyItem.id), linkOnlyItem);

@@ -418,7 +418,8 @@ const server = http.createServer({ requestTimeout: 120000 }, async (req, res) =>
     const route = url.pathname;
     const modelId = url.searchParams.get('model') ?? 'default';
     const archiveRoute = route.startsWith('/image/') || (route.startsWith('/api/') && !route.startsWith('/api/auth/'));
-    if (archiveRoute && !auth.hasSession(req)) fail(401, 'Войдите в архив.');
+    const sessionLogin = archiveRoute && auth.sessionLogin(req);
+    if (archiveRoute && !sessionLogin) fail(401, 'Войдите в архив.');
     if (route === '/api/update') {
       if ((req.headers.origin && req.headers.origin !== origin) || url.search) fail(403, 'Запрос отклонён.');
       if (req.method === 'GET') {
@@ -444,7 +445,11 @@ const server = http.createServer({ requestTimeout: 120000 }, async (req, res) =>
       if (route === '/api/models') return reply(200, listModels());
       if (route === '/api/vault') {
         const base = modelDirectory(modelId);
-        return reply(200, { model: JSON.parse(fs.readFileSync(specFile(base))), items: readItems(base) });
+        return reply(200, {
+          model: JSON.parse(fs.readFileSync(specFile(base))),
+          items: readItems(base),
+          favorites: auth.favorites(sessionLogin, modelId)
+        });
       }
       let file;
       if (['/', '/style.css', '/app.js', '/inter.woff2', '/Inter-LICENSE.txt'].includes(route)) file = path.join(root, 'public', route === '/' ? 'index.html' : route.slice(1));
@@ -484,7 +489,7 @@ const server = http.createServer({ requestTimeout: 120000 }, async (req, res) =>
       return reply(200, { ok: true });
     }
     const itemRoute = route === '/api/items' || route.startsWith('/api/items/');
-    if (!itemRoute && !videoRoute && route !== '/api/model' && route !== '/api/models') fail(404, 'Материал не найден.');
+    if (!itemRoute && !videoRoute && route !== '/api/model' && route !== '/api/models' && route !== '/api/favorites') fail(404, 'Материал не найден.');
     if (updateBusy(readUpdateState().status)) {
       res.setHeader('Retry-After', '5');
       fail(503, 'Архив обновляется. Повторите сохранение через несколько секунд.');
@@ -498,6 +503,15 @@ const server = http.createServer({ requestTimeout: 120000 }, async (req, res) =>
     }
     archiveWritesInProgress++;
     writesArchive = true;
+    if (route === '/api/favorites') {
+      const { id, enabled } = await json(req, 1024) ?? {};
+      const login = auth.sessionLogin(req);
+      if (!login) fail(401, 'Войдите в архив.');
+      if (typeof id !== 'string' || typeof enabled !== 'boolean') fail(400, 'Проверьте данные запроса.');
+      if (!readItems(modelDirectory(modelId)).some(item => item.id === id)) fail(404, 'Материал не найден.');
+      if (auth.setFavorite(login, modelId, id, enabled)) notifyArchiveChanged();
+      return reply(200, { id, enabled });
+    }
     if (videoRoute) {
       const itemId = url.searchParams.get('item');
       const item = await saveVideo(req, modelDirectory(modelId), url.searchParams.get('title'), itemId);
