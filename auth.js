@@ -2,6 +2,7 @@ import { createHash, randomBytes, scryptSync, timingSafeEqual } from 'node:crypt
 import { mkdirSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { createTasks } from './tasks.js';
 
 const sessionLifetime = 7 * 24 * 60 * 60;
 const cookieName = 'muse_session';
@@ -88,6 +89,7 @@ export function createAuth(secure) {
   }
 
   return {
+    tasks: createTasks(db),
     sessionLogin(req) {
       const token = requestToken(req);
       return token && findSession.get(tokenHash(token), now())?.login;

@@ -75,13 +75,13 @@ function load(live=false){
       }
       const active=await api('/api/models');
       if(generation!==authGeneration) return;
-      const destination=['models','trash'].includes(route())?route():'overview';
+      const destination=['models','trash','tasks'].includes(route())?route():'overview';
       if(active.length) {
         location.replace(modelUrl('/#'+destination,active[0].id));
         return;
       }
       if(modelId!=='default') {
-        location.replace(destination==='trash'?'/#trash':'/#models');
+        location.replace(destination==='overview'?'/#models':'/#'+destination);
         return;
       }
       snapshot={model:{},items:[]};
@@ -98,6 +98,7 @@ function load(live=false){
     ({items,model}=snapshot);
     $('.masthead').hidden=false;
     if(initial || changed || !live) render(!initial);
+    else if(route()==='tasks') await refreshTasks();
     else if(favoritesChanged) refreshFavorites();
     else if(route()==='models' || route()==='trash') catalogue();
     if(changed) $('#query')?.dispatchEvent(new Event('input'));
@@ -153,6 +154,9 @@ function connectEvents(){
 }
 function showLogin(){
   authGeneration++;
+  taskList=[];
+  taskFilter='all';
+  taskRequest++;
   emptyArchive=pendingSwitch=false;
   favorites.clear();
   libraryState.clear();
@@ -201,11 +205,11 @@ function revealCurrent(nav) {
     nav.scrollLeft+=box.left-viewport.left-(viewport.width-box.width)/2;
 }
 function navigation() {
-  for(const id of ['#avatar','#find','#tabs']) $(id).hidden=emptyArchive;
+  for(const id of ['#avatar','#find']) $(id).hidden=emptyArchive;
   $('.brand').href=emptyArchive?'#models':'#overview';
   const section = route().split('/')[0];
   const active = ['folder','item'].includes(section) ? 'library' : section;
-  const tabs = { overview:'Обзор', guide:'Чеклист', map:'Карта связей', library:'Материалы', favorites:'Избранное', spec:'Мастер-спека' };
+  const tabs = emptyArchive ? {models:'Модели',tasks:'Задачи'} : { overview:'Обзор', tasks:'Задачи', guide:'Чеклист', map:'Карта связей', library:'Материалы', favorites:'Избранное', spec:'Мастер-спека' };
   $('#tabs').innerHTML = Object.entries(tabs).map(([id,title]) => `<a href="#${id}" ${id===active?'aria-current="page"':''}>${title}</a>`).join('');
   $('#project span').textContent = model.name || 'Модели';
   $('#project').setAttribute('aria-label','Переключить модель. '+(model.name || 'Все модели'));
@@ -217,6 +221,127 @@ function pageHead(title, actions='') {
 }
 function addButton() {
   return `<button id="add" class="primary">${ico('plus',15)}Добавить материал</button>`;
+}
+let taskList=[], taskFilter='all', taskRequest=0;
+const owners={me:'Я',partner:'Напарник',both:'Оба'};
+const taskDay=new Intl.DateTimeFormat('ru-RU',{day:'numeric',month:'short',year:'numeric',timeZone:'UTC'});
+const moscowClock=new Intl.DateTimeFormat('sv-SE',{
+  timeZone:'Europe/Moscow',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hourCycle:'h23'
+});
+const tasksApi=data=>api('/api/tasks',data,{useModel:false});
+function taskCard(task,now) {
+  const {id,title,done,note,assignee,due,time}=task;
+  const late=!done && due && (due+' '+(time||'23:59'))<now;
+  const day=due===now.slice(0,10)?'Сегодня':due && taskDay.format(new Date(due));
+  const deadline=due?`<time class="${late?'late':''}" datetime="${due}${time?'T'+time+'+03:00':''}">${late?'Просрочено · ':''}${day}${time?' · '+time:''}</time>`:'';
+  return `<article class="task" data-task="${id}">
+    <input type="checkbox" ${done?'checked':''} aria-label="${done?'Вернуть в работу':'Завершить'} · ${h(title)}">
+    <button class="task-open" title="Открыть задачу"><strong>${h(title)}</strong>
+      ${note?`<span class="task-note">${h(note)}</span>`:''}
+      <span class="task-meta"><span>${ico('person',13)}${owners[assignee]}</span>${deadline}</span>
+    </button>
+  </article>`;
+}
+function drawTasks() {
+  const board=$('#board');
+  if(!board) return;
+  const now=moscowClock.format(new Date());
+  const visible=taskList.filter(t=>taskFilter==='all'||t.assignee==='both'||t.assignee===taskFilter);
+  const completed=visible.filter(t=>t.done).length;
+  $('#task-progress').textContent=visible.length?`Выполнено ${completed} из ${visible.length}`:'';
+  for(const button of document.querySelectorAll('#task-filter button'))
+    button.setAttribute('aria-pressed',String(button.dataset.filter===taskFilter));
+  const focus=document.activeElement?.closest('[data-task]')?.dataset.task;
+  const columns=[false,true].map(done=>{
+    const tasks=visible.filter(t=>t.done===done);
+    const empty=done?'Здесь появятся выполненные задачи.':'Нет задач в работе.';
+    return `<section class="task-lane ${done?'finished':''}">
+      <h2>${done?'Готово':'В работе'} <span>${tasks.length}</span></h2>
+      ${tasks.map(t=>taskCard(t,now)).join('')||`<p class="empty">${empty}</p>`}
+    </section>`;
+  }).join('');
+  if(board.taskMarkup!==columns){
+    board.taskMarkup=columns;
+    board.innerHTML=columns;
+    if(focus) board.querySelector(`[data-task="${focus}"] input`)?.focus({preventScroll:true});
+  }
+}
+setInterval(()=>{
+  if(!document.hidden && $('#board')?.taskMarkup) drawTasks();
+},60000);
+async function refreshTasks(){
+  const request=++taskRequest;
+  try {
+    const list=await tasksApi();
+    if(request!==taskRequest || !$('#board')) return;
+    taskList=list;
+    drawTasks();
+  } catch(error) {
+    if(request!==taskRequest || !$('#board')) return;
+    $('#board').taskMarkup=null;
+    $('#board').innerHTML=`<p class="empty">${h(error.message)} <button class="secondary" id="task-retry">Повторить</button></p>`;
+    $('#task-retry').onclick=refreshTasks;
+  }
+}
+function setupTasks(){
+  $('#new-task').onclick=()=>editTask();
+  $('#task-filter').onclick=event=>{
+    if(!event.target.dataset.filter) return;
+    taskFilter=event.target.dataset.filter;
+    drawTasks();
+  };
+  $('#board').onclick=async event=>{
+    const card=event.target.closest('[data-task]');
+    if(!card) return;
+    const task=taskList.find(t=>t.id===card.dataset.task);
+    if(!task) return;
+    if(!event.target.matches('input')) return editTask(task);
+    const box=event.target;
+    box.disabled=true;
+    try {
+      await tasksApi({action:'toggle',id:task.id,revision:task.revision,done:box.checked});
+    } catch(error) { box.checked=task.done;notice(error.message); }
+    finally { box.disabled=false; await refreshTasks(); }
+  };
+  refreshTasks();
+}
+function editTask(task){
+  const assignee=task?.assignee || 'me';
+  panel(task?'Изменить задачу':'Новая задача',`<form id="form" class="task-form">
+    <label>Задача<input autofocus name="title" maxlength="200" required placeholder="Подготовить материалы к уроку" value="${h(task?.title)}"></label>
+    <label>Исполнитель<select name="assignee">${Object.entries(owners).map(([id,label])=>`<option value="${id}" ${assignee===id?'selected':''}>${label}</option>`).join('')}</select></label>
+    <div class="task-dates">
+      <label>Дата<input type="date" name="due" value="${h(task?.due)}"></label>
+      <label>Время (МСК)<input type="time" name="time" value="${h(task?.time)}"></label>
+    </div>
+    <label>Заметка<textarea name="note" rows="4" maxlength="8000" placeholder="План урока, ссылки или детали задачи">${h(task?.note)}</textarea></label>
+    <div role="alert" id="error"></div><div class="formfoot">
+      ${task?'<button type="button" class="secondary" id="remove-task">Удалить</button>':''}
+      <button class="primary" type="submit">${task?'Сохранить':'Создать задачу'}</button>
+    </div></form>`);
+  const form=$('#form');
+  const remove=$('#remove-task');
+  const ref=task && {id:task.id,revision:task.revision};
+  if(remove) remove.onclick=async()=>{
+    if(!confirm('Удалить задачу «'+task.title+'» у обоих участников? Вернуть её будет нельзя.')) return;
+    const save=form.querySelector('[type=submit]');
+    remove.disabled=save.disabled=true;
+    try {
+      await tasksApi({...ref,action:'remove',confirm:true});
+      if(form.isConnected) dialog.close();
+      await refreshTasks();
+    } catch(error){form.querySelector('#error').textContent=error.message;}
+    finally {remove.disabled=save.disabled=false;}
+  };
+  submit(async data=>{
+    if(remove) remove.disabled=true;
+    try {return await tasksApi({...ref,action:task?'edit':'create',...Object.fromEntries(data)});}
+    finally {if(remove) remove.disabled=false;}
+  },()=>{
+    if(taskFilter!=='all' && form.elements.assignee.value!=='both' && form.elements.assignee.value!==taskFilter) taskFilter='all';
+    refreshTasks();
+    notice(task?'Задача сохранена':'Задача создана');
+  });
 }
 function createModel() {
   panel('Новая модель', `<form id="form"><label>Имя модели<input name="name" required maxlength="160" autocomplete="off"></label><label>Описание <small>необязательно</small><textarea name="body" rows="3" maxlength="100000"></textarea></label><div id="error" role="alert"></div><div class="formfoot"><button class="primary" type="submit">Создать модель</button></div></form>`);
@@ -594,7 +719,7 @@ function detail(i){
 }
 function render(live=false){
  resize?.disconnect();
- if(emptyArchive && !['models','trash'].includes(route())) history.replaceState(null,'','/#models');
+ if(emptyArchive && !['models','trash','tasks'].includes(route())) history.replaceState(null,'','/#models');
  navigation();
  const r=route(), id=r.split('/')[1], i=items.find(n=>n.id===id);
  const video=live && r.startsWith('item/') && $('#item-video');
@@ -612,6 +737,14 @@ function render(live=false){
  else if(r==='trash'){
    title='Корзина';
    html=`<a class="back" href="#models">‹ &nbsp; Все модели</a>`+pageHead(title)+'<p class="trash-note">Модели хранятся здесь бессрочно. Восстановленная модель снова появится у обоих пользователей со всеми материалами.</p><div id="model-list" data-view="trash" aria-live="polite"></div>';
+ }
+ else if(r==='tasks'){
+   title='Задачи';
+   html=pageHead(title,`<button id="new-task" class="primary">${ico('plus',16)}Новая задача</button>`)+
+     `<div class="task-tools"><div id="task-filter" role="group" aria-label="Исполнитель">
+       <button data-filter="all">Все</button><button data-filter="me">Мои</button><button data-filter="partner">Напарника</button>
+     </div><span id="task-progress" role="status"></span></div>
+     <div id="board"><p class="empty">Загружаем задачи…</p></div>`;
  }
  else if(r==='guide'){document.title='Чеклист · Muse Archive';guide(live);return;}
  else if(r==='overview'){title='Обзор архива';html=overview();}
@@ -643,6 +776,7 @@ function render(live=false){
  }
  if($('#add'))$('#add').onclick=()=>editItem();
  if(r==='models'||r==='trash')catalogue();
+ if(r==='tasks') setupTasks();
  if(r==='map'){
    graph();
    if(previousScroll) $('#viewport').scrollTo(...previousScroll);

@@ -472,6 +472,7 @@ const server = http.createServer({ requestTimeout: 120000 }, async (req, res) =>
         return subscribe(req, res);
       }
       if (route === '/api/models') return reply(200, listModels());
+      if (route === '/api/tasks') return reply(200, auth.tasks.list(sessionLogin));
       if (route === '/api/models/trash') return reply(200, listModels(true));
       if (route === '/api/vault') {
         const base = modelDirectory(modelId);
@@ -521,7 +522,7 @@ const server = http.createServer({ requestTimeout: 120000 }, async (req, res) =>
     }
     const itemRoute = route === '/api/items' || route.startsWith('/api/items/');
     const trashRoute = route === '/api/models/trash' || route === '/api/models/restore';
-    if (!itemRoute && !videoRoute && !trashRoute && !metaAction && route !== '/api/model' && route !== '/api/models' && route !== '/api/favorites') fail(404, 'Материал не найден.');
+    if (!itemRoute && !videoRoute && !trashRoute && !metaAction && route !== '/api/model' && route !== '/api/models' && route !== '/api/favorites' && route !== '/api/tasks') fail(404, 'Материал не найден.');
     if (updateBusy(readUpdateState().status)) {
       res.setHeader('Retry-After', '5');
       fail(503, 'Архив обновляется. Повторите сохранение через несколько секунд.');
@@ -535,6 +536,13 @@ const server = http.createServer({ requestTimeout: 120000 }, async (req, res) =>
     }
     archiveWritesInProgress++;
     writesArchive = true;
+    if (route === '/api/tasks') {
+      const data = await json(req, 64 * 1024);
+      if (!auth.hasSession(req)) fail(401, 'Войдите в архив.');
+      const result = auth.tasks.save(sessionLogin, data);
+      notifyArchiveChanged();
+      return reply(data.action==='create'?201:200, result);
+    }
     if (metaAction) {
       const base = modelDirectory(modelId);
       const entry = readEntries(base).find(({item})=>item.id===url.searchParams.get('item'));

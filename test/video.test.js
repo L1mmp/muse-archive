@@ -267,3 +267,45 @@ test('authenticated MP4 upload, live changes and streaming survive an archive re
   assert.deepEqual(restored, vault);
   assert.deepEqual(Buffer.from(await (await fetch(base+existingMedia+model,{headers:{Cookie:first}})).arrayBuffer()),replacement);
 });
+
+test('shared tasks enforce revisions and persist across restarts', async t => {
+  const directory = await mkdtemp(path.join(tmpdir(), 'muse-tasks-'));
+  const env = {
+    ...process.env, PORT: '0', MUSE_PUBLIC_ORIGIN: '',
+    MODEL_VAULT_DIR: path.join(directory, 'vault'),
+    MUSE_DB_PATH: path.join(directory, 'accounts.sqlite'),
+    MUSE_LOGIN_1: 'first', MUSE_PASSWORD_1: 'first-password',
+    MUSE_LOGIN_2: 'second', MUSE_PASSWORD_2: 'second-password'
+  };
+  let archive;
+  t.after(async () => {
+    await archive?.stop();
+    await rm(directory, { recursive: true, force: true });
+  });
+  execFileSync(process.execPath, ['init-accounts.js'], { cwd: root, env, stdio: 'pipe' });
+  archive = await startArchive(env);
+  const route = '/api/tasks';
+  const save = (cookie, body) => post(archive.base, route, body, cookie);
+  const list = async cookie => (await fetch(archive.base + route, { headers: { Cookie: cookie } })).json();
+  assert.equal((await fetch(archive.base + route)).status, 401);
+  const a = await login(archive.base, 'first');
+  const b = await login(archive.base, 'second');
+  const lesson = { action:'create', title:'Lesson', note:'Examples', due:'2027-02-28', time:'14:30' };
+  assert.equal((await save(a,{ ...lesson, due:'2027-02-29' })).status,400);
+  assert.equal((await save(a,lesson)).status,201);
+  const [task] = await list(b);
+  assert.equal(task.assignee,'partner');
+  assert.equal((await list(a))[0].assignee,'me');
+  assert.equal((await save(b,{ ...task, action:'toggle', done:true })).status,200);
+  assert.equal((await save(a,{ ...task, action:'edit' })).status,409);
+  await archive.stop();
+  archive = await startArchive(env);
+  const fresh = await login(archive.base, 'first');
+  const [saved] = await list(fresh);
+  assert.equal(saved.done,true);
+  assert.equal(saved.note,lesson.note);
+  const removal = { ...saved, action:'remove' };
+  assert.equal((await save(fresh,removal)).status,400);
+  assert.equal((await save(fresh,{ ...removal, confirm:true })).status,200);
+  assert.deepEqual(await list(fresh),[]);
+});
