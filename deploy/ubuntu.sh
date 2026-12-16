@@ -135,6 +135,9 @@ if [[ ! -x $python_bin ]]; then
   /usr/bin/python3 -m venv "$app/.venv"
 fi
 "$python_bin" -m pip install --disable-pip-version-check --no-input --quiet -r "$stage/app/requirements.txt"
+# The installer runs with umask 077. Repair existing environments on retry too.
+chgrp -hR muse-archive "$app/.venv"
+chmod -R g=rX,o= "$app/.venv"
 staged_server() {
   runuser -u muse-archive -- "$python_bin" -s -B -X utf8 "$stage/app/server.py" "$@"
 }
