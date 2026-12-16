@@ -13,6 +13,7 @@ import tempfile
 import uuid
 from contextlib import closing, suppress
 from pathlib import Path, PurePosixPath
+from urllib.parse import unquote
 
 from aiohttp import web
 from dotenv import load_dotenv
@@ -121,7 +122,7 @@ async def body(request, limit):
 
 
 def telegram_path(filename):
-    raw = str(filename or "").replace("\\", "/")
+    raw = unquote(str(filename or "")).replace("\\", "/")
     path = PurePosixPath(raw)
     require(
         raw and not path.is_absolute() and ".." not in path.parts and "\0" not in raw
@@ -136,8 +137,9 @@ def telegram_path(filename):
 
 async def receive_telegram(req, store, check, revision, passcode):
     """Receive a browser directory upload and import it without exposing its contents."""
-    root = store.telegram_upload_root / (".upload-" + uuid.uuid4().hex)
-    root.mkdir(mode=0o700, parents=True, exist_ok=False)
+    # Keep the temporary path short enough for Windows clients running the
+    # archive locally. The uploaded folder is removed in the finally block.
+    root = Path(tempfile.mkdtemp(prefix="muse-tdata-"))
     count = 0
     total = 0
     seen = set()

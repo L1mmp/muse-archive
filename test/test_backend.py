@@ -17,6 +17,7 @@ import archive
 import board
 import metadata
 import muse_api
+import server
 from common import Problem
 from updates import Updates
 
@@ -158,6 +159,14 @@ class StoreTests(unittest.TestCase):
         ):
             with self.assertRaises(Problem):
                 archive.social("x", invalid)
+
+    def test_telegram_paths_decode_browser_relative_filenames(self):
+        self.assertEqual(
+            server.telegram_path("tdata%2FD877F783D5D3EF8C%2Fmaps"),
+            ("tdata", "D877F783D5D3EF8C", "maps"),
+        )
+        with self.assertRaises(Problem):
+            server.telegram_path("%2Fetc%2Fpasswd")
 
 
 class UpdateTests(unittest.IsolatedAsyncioTestCase):
