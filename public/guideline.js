@@ -30,7 +30,7 @@ export function mountGuideline(root,{api,h,ico,panel,submit,footer,notice,markdo
     if(!editing) return '';
     const {id}=node;
     return `<div class="gl-actions">
-      ${depth<2?action('add','Добавить '+levels[depth+1],'plus',id,'iconbtn'):''}
+      ${closed.has(id)?action('add','Добавить '+levels[depth+1],'plus',id,'iconbtn'):''}
       ${action('up','Выше','right',id,'iconbtn',index===0)}
       ${action('down','Ниже','right',id,'iconbtn',index===length-1)}
       ${action('edit','Изменить '+levels[depth],'pen',id,'iconbtn')}
@@ -63,7 +63,7 @@ export function mountGuideline(root,{api,h,ico,panel,submit,footer,notice,markdo
       return `<div class="gl-step ${mark||''}" id="branch-${id}">
         <div class="gl-text">
           ${active?`<label><input type="checkbox" data-mark="${id}" ${mark==='done'?'checked':''}><span>${h(title)}</span></label>`:
-          `<button type="button" data-cmd="edit" data-id="${id}" ${editing?'':'disabled'}>${h(title)}</button>`}
+          editing?`<button type="button" data-cmd="edit" data-id="${id}">${h(title)}</button>`:`<span>${h(title)}</span>`}
           ${description}
         </div>${tools}
         ${active && mark!=='done'?action('skip',mark?'Вернуть':'Пропустить','',id,'gl-skip'):''}
@@ -112,7 +112,6 @@ export function mountGuideline(root,{api,h,ico,panel,submit,footer,notice,markdo
           ${action('expand',tree.some(s=>closed.has(s.id)||s.children.some(g=>closed.has(g.id)))?'Развернуть всё':'Свернуть всё','','','gl-link')}
         </div>
         ${list(tree)||`<p class="empty">${remaining?'Все пункты пройдены':'В шаблоне пока нет разделов'}</p>`}
-        ${editing?action('add','Добавить раздел','plus'):''}
       </div>
     </div>`;
     if(focus) root.querySelector(focus)?.focus({preventScroll:true});

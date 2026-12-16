@@ -41,6 +41,8 @@ function specPreview() {
 }
 const h = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const paths = {
+  checklist:'m3 6 2 2 4-5m3 3h9M3 16l2 2 4-5m3 3h9',
+  tasks:'M4 4h16v16H4z M8 12l3 3 6-7',
   trash:'M3 6h18M9 6V3h6v3m-10 0 1 15h12l1-15m-9 4v7m4-7v7',
   heart:'M20 5a5.5 5.5 0 0 0-8 1 5.5 5.5 0 0 0-8-1c-4 4 0 9 8 16 8-7 12-12 8-16Z',
   map:'M5 5h4v4H5z M16 3h4v4h-4z M14 16h5v5h-5z M9 7l7-2 M8 9l7 8',
@@ -208,8 +210,8 @@ function showLogin(){
   refreshRequested=reloadPending=refreshAfterVideo=refreshFailed=false;
   dialog.close();
   $('.masthead').hidden=true;
-  $('#avatar').replaceChildren();
-  revealCurrent($('#tabs'));
+  closeMenu();
+  $('#avatar').removeAttribute('src');
   $('#project span').textContent='Модели';
   $('#panel').replaceChildren();
   stillCache.clear();
@@ -238,30 +240,59 @@ function showLogin(){
     } finally { button.disabled=false; }
   };
 }
-function revealCurrent(nav) {
-  const current=nav?.querySelector('[aria-current]');
-  if(!current || nav.scrollWidth<=nav.clientWidth) return;
-  const box=current.getBoundingClientRect(), viewport=nav.getBoundingClientRect();
-  if(box.left<viewport.left || box.right>viewport.right)
-    nav.scrollLeft+=box.left-viewport.left-(viewport.width-box.width)/2;
+const shortcuts = [['overview','Обзор','grid'], ['tasks','Задачи','tasks']];
+const sectionGroups = [
+  ['', shortcuts],
+  ['Архив', [['library','Материалы','folder'], ['favorites','Избранное','heart'], ['map','Карта связей','map']]],
+  ['Работа с моделью', [['spec','Мастер-спека','spec'], ['guide','Чеклист генерации','checklist'], ['guideline','Гайдлайн','lore']]]
+];
+$('#sections').insertAdjacentHTML('beforebegin',shortcuts.map(([id,text])=>`<a href="#${id}">${text}</a>`).join(''));
+$('#sections .menu-panel').innerHTML=sectionGroups.map(([label,links])=>
+  `<div class="${label?'menu-group':'mobile-links'}">
+    ${label?`<strong>${label}</strong>`:''}
+    ${links.map(([id,text,icon])=>`<a href="#${id}">${ico(icon,17)}${text}</a>`).join('')}
+  </div>`).join('');
+
+function closeMenu(restoreFocus=false) {
+  const menu=$('.menu[open]');
+  if(!menu) return;
+  menu.open=false;
+  if(restoreFocus) menu.querySelector('summary').focus();
 }
+function closeOutsideMenu(event) {
+  if(!event.target.closest('.menu[open]')) closeMenu();
+}
+document.addEventListener('click',closeOutsideMenu);
+document.addEventListener('focusin',closeOutsideMenu);
+document.addEventListener('keydown',event=>{
+  if(event.key==='Escape') closeMenu(true);
+});
+$('#sections').addEventListener('click',event=>{
+  if(event.target.closest('a')) closeMenu(true);
+});
+
 function navigation() {
-  for(const id of ['#avatar','#find']) $(id).hidden=emptyArchive;
+  $('#find').hidden=$('#sections').hidden=$('#tabs > a[href="#overview"]').hidden=emptyArchive;
+  if(emptyArchive) $('#sections').open=false;
   $('.brand').href=emptyArchive?'#models':'#overview';
   const section = route().split('/')[0];
   const active = ['folder','item'].includes(section) ? 'library' : section;
-  const tabs = emptyArchive ? {models:'Модели',tasks:'Задачи'} : { overview:'Обзор', tasks:'Задачи', guide:'Чеклист', guideline:'Гайдлайн', map:'Карта связей', library:'Материалы', favorites:'Избранное', spec:'Мастер-спека' };
-  $('#tabs').innerHTML = Object.entries(tabs).map(([id,title]) => `<a href="#${id}" ${id===active?'aria-current="page"':''}>${title}</a>`).join('');
+  for(const link of document.querySelectorAll('#tabs a, #project')) {
+    if(link.hash==='#'+active) link.setAttribute('aria-current','page');
+    else link.removeAttribute('aria-current');
+  }
   $('#project span').textContent = model.name || 'Модели';
   $('#project').setAttribute('aria-label','Переключить модель. '+(model.name || 'Все модели'));
   const photo = cover();
-  $('#avatar').innerHTML = photo ? `<img src="${imageUrl(photo)}" alt="">` : ico('person');
+  $('#avatar').hidden=!photo;
+  if(photo) $('#avatar').src=imageUrl(photo);
+  else $('#avatar').removeAttribute('src');
 }
 function pageHead(title, actions='') {
   return `<div class="pagehead"><h1>${h(title)}</h1>${actions}</div>`;
 }
 function addButton() {
-  return `<button id="add" class="primary">${ico('plus',15)}Добавить материал</button>`;
+  return `<button id="add" class="primary" aria-label="Добавить материал">${ico('plus',15)}<span>Добавить<span> материал</span></span></button>`;
 }
 let taskList=[], taskFilter='all', taskRequest=0;
 const owners={me:'Я',partner:'Напарник',both:'Оба'};
@@ -398,14 +429,18 @@ function networkIcon(key) {
   return `<svg aria-hidden="true" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round" stroke-linecap="round"><path d="${shape[key]}"/></svg>`;
 }
 
-function socialLinks(record, compact=false) {
+function socialLinks(record, editable=false) {
   const links = Object.entries(networks).map(([key,[name]])=>{
     const url = record.socials?.[key];
     if (!url) return '';
     const label = h(name+' · '+record.name);
-    return `<a class="network ${key}" href="${h(url)}" target="_blank" rel="noopener noreferrer" title="${label}" aria-label="${label}">${networkIcon(key)}${compact?'':name+ico('arrow',12)}</a>`;
+    return `<a class="network ${key}" href="${h(url)}" target="_blank" rel="noopener noreferrer" title="${label}" aria-label="${label}">${networkIcon(key)}</a>`;
   }).join('');
-  return links ? `<div class="networks">${links}</div>` : '';
+  if(!links && !editable) return '';
+  const edit=links
+    ? `<button class="network" id="edit-socials" aria-label="Изменить соцсети" title="Изменить соцсети">${ico('pen',15)}</button>`
+    : `<button class="text-action" id="edit-socials">${ico('plus',15)}Добавить соцсети</button>`;
+  return `<div class="networks">${links}${editable?edit:''}</div>`;
 }
 
 function socialFields(values={}) {
@@ -524,7 +559,7 @@ async function catalogue() {
         const portrait = m.portrait ? `<img loading="lazy" src="${h(imageUrl({id:m.portrait,updated:m.updated},m.id))}" alt="">` : ico('person',42);
         const current = m.id === modelId ? '<small class="status"><i></i>Текущая</small>' : '';
         return `<article class="model-entry"><a class="model-card" href="${modelUrl('/#overview',m.id)}"><div class="model-cover">${portrait}${current}</div><div class="model-caption"><strong>${h(m.name)}</strong>${ico('arrow',15)}<small>Материалов · ${m.count}</small></div></a>
-          ${socialLinks(m,true)}<button class="iconbtn move-trash" data-trash="${h(m.id)}" aria-label="Переместить ${h(m.name)} в корзину" title="Переместить в корзину">${ico('trash',16)}</button></article>`;
+          ${socialLinks(m)}<button class="iconbtn move-trash" data-trash="${h(m.id)}" aria-label="Переместить ${h(m.name)} в корзину" title="Переместить в корзину">${ico('trash',16)}</button></article>`;
       }).join('') || (models.length?'<p class="empty">Моделей с таким именем нет.</p>':'<p class="empty">Нет активных моделей. Создайте модель или восстановите её из корзины.</p>');
     }
     input.oninput = filter;
@@ -587,14 +622,15 @@ function overview(){
   ];
   return `<section class="profile">
     <div class="profile-copy">
-      <a class="eyebrow" href="#models">Модели ${ico('right',12)} Профиль</a>
+      <span class="eyebrow">Профиль модели</span>
       <h1>${h(model.name)}</h1>${model.body?`<p>${h(specSummary(model.body))}</p>`:''}
-      <div class="networks profile-socials">${socialLinks(model)}<button class="network" id="edit-socials">${ico(Object.keys(model.socials||{}).length?"pen":"plus",14)}Соцсети</button></div><div class="profile-actions">${addButton()}<a class="secondary" href="#spec">Мастер-спека ${ico('arrow',15)}</a></div>
+      ${socialLinks(model,true)}
+      <div class="profile-actions">${addButton()}<a class="text-action" href="#spec">Мастер-спека ${ico('arrow',15)}</a></div>
       <div class="metrics">${stats.map(([url,label,value])=>`<a href="#${url}"><span>${label}</span><strong>${value}</strong></a>`).join('')}</div>
     </div>
     ${photo?`<a class="preview" href="#item/${photo.id}" aria-label="Открыть мастер-фото"><img src="${imageUrl(photo)}" alt="${h(photo.title)}"><span>${ico('arrow',17)}</span></a>`:`<div class="print" aria-hidden="true">${lineArt()}</div>`}
     </section>
-    <div class="lower-grid"><section><div class="panelhead"><h2>Последние материалы</h2><a href="#library">Все материалы ${ico('arrow',15)}</a></div>
+    <div class="lower-grid"><section><div class="panelhead"><h2>Последние материалы</h2><a href="#library" aria-label="Все материалы">Все ${ico('arrow',15)}</a></div>
     ${cards(recent,false,true)}</section>
     <section class="box directory"><div class="panelhead"><h2>Папки</h2>${ico('folder',18)}</div>${folders()}</section></div>`;
 }
@@ -618,11 +654,18 @@ function library(title,kind){
   const key=route();
   if(!libraryState.has(key)) libraryState.set(key,{query:'',sort:'new'});
   const state=libraryState.get(key);
-  return pageHead(title,addButton())+`<div class="library-layout">
+  const action=key==='favorites'?'':addButton();
+  const all=key==='library'?'':`<a href="#library">Все материалы ${ico('arrow',14)}</a>`;
+  return pageHead(title,action)+`<div class="library-layout">
     <section><div class="toolbar"><label>${ico('search',17)}<input type="search" id="filter" placeholder="Поиск в разделе" aria-label="Поиск в разделе" value="${h(state.query)}"></label>
+    <select id="folder-switch" aria-label="Перейти в папку">
+      ${key==='favorites'?'<option selected disabled>Папки архива</option>':''}
+      <option value="library">Все папки</option>
+      ${Object.entries(types).map(([k,[name]])=>`<option value="folder/${k}" ${kind===k?'selected':''}>${name} · ${items.filter(i=>i.kind===k).length}</option>`).join('')}
+    </select>
     <select id="sort" aria-label="Сортировка">${[['new','Сначала новые'],['old','Сначала старые'],['title','По названию']].map(([value,label])=>`<option value="${value}" ${state.sort===value?'selected':''}>${label}</option>`).join('')}</select></div>
     <div id="library-list"></div></section>
-    <section class="box directory"><div class="panelhead"><h2>Папки</h2><a href="#library">Все ${ico('arrow',14)}</a></div>${folders(kind)}</section></div>`;
+    <section class="box directory"><div class="panelhead"><h2>Папки</h2>${all}</div>${folders(kind)}</section></div>`;
 }
 function drawLibrary(){
   const target=$('#library-list');
@@ -638,8 +681,8 @@ function drawLibrary(){
   target.innerHTML=list.length?cards(list,kind==='video',true):`<p class="empty">${query?'Ничего не найдено. Измените запрос.':key==='favorites'?'Нажмите на сердце рядом с материалом, чтобы сохранить его здесь.':'В этой папке пока нет материалов.'}</p>`;
   syncVideoPreviews();
 }
-function heading(s,sub=''){return `<div class="section-head"><div><h2>${h(s)}</h2>${sub?`<p>${h(sub)}</p>`:''}</div></div>`;}
-const editButton = '<button class="secondary" id="edit">'+ico('pen',15)+'Редактировать</button>';
+function heading(s,action=''){return `<div class="section-head"><h2>${h(s)}</h2>${action}</div>`;}
+const editButton = `<button class="secondary" id="edit" title="Редактировать" aria-label="Редактировать">${ico('pen',15)}<span>Редактировать</span></button>`;
 function frames(set) {
   const local = (set.gallery || (set.file ? [set.file] : [])).map(name => ({
     url: modelUrl('/image/'+encodeURIComponent(set.id)+'/'+encodeURIComponent(name)), item:set.id, file:name,
@@ -679,20 +722,24 @@ function guide(live=false) {
   const ref = refs.find(e=>e.id===state.ref) || refs[0];
   const prompt = prompts.find(e=>e.id===state.prompt) || carousel;
   $('#main').innerHTML = pageHead('Чеклист генерации')+`<div class="guide-layout">
-    <section class="box"><div class="panelhead"><h2>План съёмки</h2><button id="restart-guide" class="secondary">Сбросить отметки</button></div>
-    ${guideSteps.map(([id,title,body,service,url])=>`<div class="guide-step"><label><input type="checkbox" data-step="${id}" ${state[id]===true?'checked':''}><strong>${title}</strong></label><p>${body}</p><a class="secondary" href="${url}" target="_blank" rel="noopener noreferrer">${service} ${ico('arrow',13)}</a></div>`).join('')}</section>
+    <section class="box"><div class="panelhead"><h2>План съёмки</h2><button id="restart-guide" class="text-action" aria-label="Сбросить отметки" hidden>Сбросить</button></div>
+    ${guideSteps.map(([id,title,body,service,url])=>`<div class="guide-step"><label><input type="checkbox" data-step="${id}" ${state[id]===true?'checked':''}><strong>${title}</strong></label><p>${body}</p><a class="text-action" href="${url}" target="_blank" rel="noopener noreferrer">${service} ${ico('arrow',13)}</a></div>`).join('')}</section>
     <div class="guide-assets"><section class="box"><div class="panelhead"><h2>Референс</h2></div><div class="guide-content">
     ${ref?`<select id="guide-ref" aria-label="Референс">${options(refs,ref.id)}</select><img class="guide-photo" src="${h(ref.url)}" alt="${h(ref.title)}"><a class="secondary" href="${h(ref.url)}" download="${h(ref.file)}">Скачать референс</a>`:'<a class="secondary" href="#folder/photo">Добавить мастер-фото</a>'}
     </div></section><section class="box"><div class="panelhead"><h2>Мастер-промпт карусели</h2></div><div class="guide-content">
     ${prompts.length?`<select id="guide-prompt" aria-label="Мастер-промпт">${prompt?'':'<option value="">Выбери промпт из архива</option>'}${options(prompts,prompt?.id)}</select>${prompt?`<details${promptOpen?' open':''}><summary>Посмотреть текст</summary><p class="bodytext">${h(prompt.body)}</p></details><button class="secondary" id="guide-copy">${ico('copy',14)}Скопировать промпт</button>`:''}`:'<a class="secondary" href="#folder/prompt">Добавить мастер-промпт</a>'}
     </div></section></div></div>`;
   syncVideoPreviews();
+  const reset=$('#restart-guide');
+  reset.hidden=!$('[data-step]:checked');
   $('#main').querySelectorAll('[data-step]').forEach(box=>box.onchange=()=>{
     state[box.dataset.step]=box.checked;
+    reset.hidden=!$('[data-step]:checked');
     remember();
   });
-  $('#restart-guide').onclick=()=>{
+  reset.onclick=()=>{
     $('#main').querySelectorAll('[data-step]').forEach(box=>{box.checked=false; delete state[box.dataset.step];});
+    reset.hidden=true;
     remember();
   };
   for(const field of ['ref','prompt']) {
@@ -724,7 +771,7 @@ function showFrame(set,index) {
   };
   $('#prev').onclick = ()=>move(-1);
   $('#next').onclick = ()=>move(1);
-  $('#prev').disabled = $('#next').disabled = photos.length===1;
+  $('#prev').hidden = $('#next').hidden = $('#frame-count').hidden = photos.length===1;
   dialog.onkeydown = e=>{
     if (e.key==='ArrowLeft' || e.key==='ArrowRight') {
       e.preventDefault();
@@ -820,7 +867,7 @@ function detailInfo(i){
  const extension=i.file?.split('.').pop();
  const download=i.file && i.kind!=='set'
    ? `<a class="secondary" href="${video?videoUrl(i):imageUrl(i)}" download="${h(i.title.replace(/\.(mp4|png|jpe?g|webp)$/i,'')+'.'+extension)}">${video?'Скачать MP4':'Скачать фото'}</a>` : '';
- return `<p class="bodytext">${h(i.body)}</p><div class="detail-actions">${i.kind==='prompt'?'<button class="secondary" id="copyPrompt">'+ico('copy',15)+'Копировать промпт</button>':''}${i.url?`<a class="secondary" href="${h(i.url)}" target="_blank" rel="noopener noreferrer">Открыть источник ${ico('arrow',15)}</a>`:''}${download}${download?'<button type="button" class="secondary" id="file-meta">Метаданные</button>':''}<button class="secondary" id="share">${ico('link',15)}Ссылка на материал</button></div>`;
+ return `<p class="bodytext">${h(i.body)}</p><div class="detail-actions">${i.kind==='prompt'?'<button class="secondary" id="copyPrompt">'+ico('copy',15)+'Копировать промпт</button>':''}${i.url?`<a class="secondary" href="${h(i.url)}" target="_blank" rel="noopener noreferrer">Открыть источник ${ico('arrow',15)}</a>`:''}${download}${download?'<button type="button" class="secondary" id="file-meta">Метаданные</button>':''}</div>`;
 }
 function detailMedia(i){
  if(i.kind==='set') return galleryView(i);
@@ -829,7 +876,10 @@ function detailMedia(i){
  return `<img class="full-image" src="${imageUrl(i)}" alt="${h(i.title)}">`;
 }
 function detail(i){
- return `<a class="back" href="#folder/${i.kind}">‹ &nbsp; ${types[i.kind][0]}</a><div class="detail" data-kind="${i.kind}"><div class="detail-head">${badge(i.kind)}<small>${types[i.kind][1]}</small>${favoriteButton(i.id)}${editButton}${addButton()}</div><h1 id="item-title">${h(i.title)}</h1>${detailMedia(i)}<div id="item-info">${detailInfo(i)}</div></div><div id="item-related">${relatedItems(i)}</div>`;
+ return `<a class="back" href="#folder/${i.kind}">‹ &nbsp; ${types[i.kind][0]}</a><div class="detail" data-kind="${i.kind}">
+   <div class="detail-head">${badge(i.kind)}<small>${types[i.kind][1]}</small>
+     ${favoriteButton(i.id)}<button class="iconbtn" id="share" aria-label="Скопировать ссылку" title="Скопировать ссылку">${ico('link',17)}</button>${editButton}
+   </div><h1 id="item-title">${h(i.title)}</h1>${detailMedia(i)}<div id="item-info">${detailInfo(i)}</div></div><div id="item-related">${relatedItems(i)}</div>`;
 }
 function render(live=false){
  resize?.disconnect();
@@ -872,7 +922,10 @@ function render(live=false){
  else if(r==='overview'){title='Обзор архива';html=overview();}
  else if(r==='map'){
  title='Карта модели';html=pageHead('Карта связей',addButton())+`<section class="graphsection"><div class="graphframe"><div class="graphinfo"><b></b> ${items.length+1} узлов</div><div id="viewport"><div id="paper"></div></div><div class="controls"><button id="minus" aria-label="Уменьшить">${ico('minus',15)}</button><span id="scale"></span><button id="plus" aria-label="Увеличить">${ico('plus',15)}</button><button id="fit" title="Вписать граф" aria-label="Вписать граф">${ico('fit',15)}</button></div></div></section>`;
- }else if(r==='spec'){title='Мастер-спека';html=`<div class="detail"><div class="detail-head">${ico('spec')}<small>Мастер-спека</small>${editButton}${addButton()}</div><h1>${h(model.name)}</h1>${socialLinks(model)}<article class="spec-md">${markdown.render(model.body || "")}</article></div>${heading('Мастер-промпты')}${cards(items.filter(i=>i.kind==='prompt'))}${heading('Референсы и лор')}${cards(items.filter(i=>['photo','lore'].includes(i.kind)))}`;
+ }else if(r==='spec'){
+   title='Мастер-спека';
+   const addPrompt=`<button id="add" class="text-action" aria-label="Добавить промпт">${ico('plus',15)}Добавить</button>`;
+   html=`<div class="detail"><div class="detail-head">${ico('spec')}<small>Мастер-спека</small>${editButton}</div><h1>${h(model.name)}</h1>${socialLinks(model)}<article class="spec-md">${markdown.render(model.body || "")}</article></div>${heading('Мастер-промпты',addPrompt)}${cards(items.filter(i=>i.kind==='prompt'))}${heading('Референсы и лор')}${cards(items.filter(i=>['photo','lore'].includes(i.kind)))}`;
  }else if(r.startsWith('item/')&&i){title=i.title;if(!sameVideo)html=detail(i);}
  else if(r==='library'||r==='favorites'||(r.startsWith('folder/')&&types[id])){
    title=r==='library'?'Все материалы':r==='favorites'?'Избранное':types[id][0];
@@ -892,8 +945,8 @@ function render(live=false){
    const state=libraryState.get(r);
    $('#filter').oninput=e=>{state.query=e.target.value;drawLibrary();};
    $('#sort').onchange=e=>{state.sort=e.target.value;drawLibrary();};
+   $('#folder-switch').onchange=e=>{location.hash=e.target.value;};
    drawLibrary();
-   revealCurrent($('.library-layout .folders'));
    if(selection){$('#filter').focus({preventScroll:true});$('#filter').setSelectionRange(...selection);}
  }
  if($('#add'))$('#add').onclick=()=>editItem();
@@ -1221,6 +1274,7 @@ async function submitUpdate() {
 }
 updateButton.onclick=()=>{
   if(dialog.open || !updateInfo?.allowed) return;
+  closeMenu(true);
   updateError='';
   panel('Обновить с GitHub',`<div class="site-update"><p id="auto-update"></p><p id="update-version"></p><p id="update-state" role="status"></p><p id="update-error" role="alert"></p><p>Можно запустить обновление вручную. Во время перезапуска связь с сайтом ненадолго прервётся.</p><div class="formfoot"><button class="primary" id="update-confirm" type="button">Запустить обновление</button></div></div>`);
   $('#update-confirm').onclick=submitUpdate;
@@ -1229,6 +1283,7 @@ updateButton.onclick=()=>{
 };
 
 function search(){
+ closeMenu(true);
  panel('Поиск материалов',`<input id="query" aria-label="Название или текст материала" type="search" placeholder="Название или текст материала"><div id="results"></div>`);
  const input=$('#query');function update(){const term=input.value.trim().toLocaleLowerCase();const found=items.filter(i=>(i.title+' '+i.body).toLocaleLowerCase().includes(term));$('#results').innerHTML=found.length?cards(found):'<p>Ничего не найдено.</p>';syncVideoPreviews();}
  input.oninput=update;update();input.focus();$('#results').onclick=e=>{if(e.target.closest('a'))dialog.close();};
@@ -1362,7 +1417,7 @@ function editItem(i){
 const shortcut = /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘ K' : 'Ctrl K';
 $('#find').innerHTML=ico('search',15)+'<span>Поиск</span><kbd>'+shortcut+'</kbd>';
 window.addEventListener('keydown',event=>{
-  if(!emptyArchive && !$('.masthead').hidden && (event.metaKey||event.ctrlKey)&&event.key.toLowerCase()==='k'){
+  if(!emptyArchive && !$('.masthead').hidden && (event.metaKey||event.ctrlKey)&&(event.code==='KeyK'||event.key.toLowerCase()==='k')){
     event.preventDefault();
     if(!dialog.open)search();
     else $('#query')?.focus();
@@ -1384,6 +1439,7 @@ document.addEventListener('visibilitychange',()=>{
 });
 window.addEventListener('hashchange',async ()=>{
   if($('.masthead').hidden) return;
+  closeMenu();
   dialog.close();
   const [section,id] = route().split('/');
   if(section === 'item' && !items.some(i=>i.id===id)) {

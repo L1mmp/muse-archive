@@ -2,6 +2,9 @@
 /seed-assets/
 /.muse-data/
 /node_modules/
+/test-results/
+/playwright-report/
+/.playwright-mcp/
 /.env
 /.env.*
 !/.env.example

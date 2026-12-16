@@ -42,19 +42,40 @@
   <header class="masthead" hidden>
     <div class="topbar">
       <a class="brand" href="#overview" aria-label="Muse Archive — обзор"><svg viewBox="0 0 32 30" width="32" height="30" aria-hidden="true"><path fill="currentColor" d="M1 25 11 5h5L6 25zm9 0L20 5h5L15 25zm9 0L29 5l2 5-7 15z"/></svg>Muse Archive</a>
-      <span class="slash" aria-hidden="true">/</span><a id="project" href="#models" title="Переключить модель"><span>Модели</span><svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="m2 4 4 4 4-4" stroke="currentColor" fill="none"/></svg></a>
-      <div class="top-actions"><button id="find" aria-label="Поиск материалов" class="secondary"></button>
-        <button id="theme-toggle" class="iconbtn" type="button" aria-label="Тёмная тема">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <path class="moon" d="M20.5 14.2A9 9 0 0 1 9.8 3.5a9 9 0 1 0 10.7 10.7Z"/>
-            <g class="sun"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/></g>
+      <span class="slash" aria-hidden="true">/</span>
+      <a id="project" href="#models" title="Переключить модель">
+        <img id="avatar" alt="" hidden><span>Модели</span>
+        <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="m2 4 4 4 4-4" stroke="currentColor" fill="none"/></svg>
+      </a>
+      <nav id="tabs" aria-label="Разделы архива">
+        <details class="menu" id="sections" name="top-menu">
+          <summary>Разделы<svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="m2 4 4 4 4-4" stroke="currentColor" fill="none"/></svg></summary>
+          <div class="menu-panel"></div>
+        </details>
+      </nav>
+      <button id="find" aria-label="Поиск материалов" class="secondary" title="Поиск материалов"></button>
+      <details class="menu" id="settings" name="top-menu">
+        <summary aria-label="Настройки" title="Настройки">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M10 3h4l.6 2.2 2 .9 2.1-1.2 2.2 3.8-1.8 1.6v3.4l1.8 1.6-2.2 3.8-2.1-1.2-2 .9L14 21h-4l-.6-2.2-2-.9-2.1 1.2-2.2-3.8 1.8-1.6v-3.4L3.1 8.7l2.2-3.8 2.1 1.2 2-.9Z"/><circle cx="12" cy="12" r="3"/>
           </svg>
-        </button>
-        <a id="avatar" href="#spec" aria-label="Профиль модели"></a>
-        <button id="site-update" class="secondary" type="button" title="Обновить с GitHub" aria-label="Обновить с GitHub" hidden></button>
-        <button id="logout" class="secondary" type="button">Выйти</button></div>
+        </summary>
+        <div class="menu-panel">
+          <button id="theme-toggle" type="button">
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path class="moon" d="M20.5 14.2A9 9 0 0 1 9.8 3.5a9 9 0 1 0 10.7 10.7Z"/>
+              <g class="sun"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/></g>
+            </svg>
+            Тёмная тема
+          </button>
+          <button id="site-update" type="button" hidden></button>
+          <button id="logout" type="button">
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 4H4v16h6m-1-8h12m-5-5 5 5-5 5"/></svg>
+            Выйти
+          </button>
+        </div>
+      </details>
     </div>
-    <nav id="tabs" aria-label="Разделы архива"></nav>
   </header>
   <main id="main"><div class="skeleton" role="status" aria-label="Загрузка архива"></div></main>
   <dialog id="dialog" aria-labelledby="dialog-title"><div id="panel"></div></dialog>
