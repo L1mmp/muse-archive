@@ -67,7 +67,8 @@ test('both archive accounts can queue a fixed update and monitor it across resta
     await archive?.stop();
     await rm(directory, { recursive: true, force: true });
   });
-  await Promise.all(['server.js', 'auth.js', 'metadata.js', 'auto-update.js', 'tasks.js', 'package.json'].map(file => copyFile(path.join(root, file), path.join(directory, file))));
+  await mkdir(path.join(directory, 'public'), { recursive: true });
+  await Promise.all(['public/social.js', 'server.js', 'auth.js', 'metadata.js', 'auto-update.js', 'tasks.js', 'package.json'].map(file => copyFile(path.join(root, file), path.join(directory, file))));
   await writeFile(versionFile, originalVersion + '\n');
   execFileSync(process.execPath, ['init-accounts.js'], { cwd: root, env, stdio: 'pipe' });
   archive = await startArchive(directory, env);

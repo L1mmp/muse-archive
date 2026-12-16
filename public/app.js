@@ -1,3 +1,4 @@
+import { networks, profileUrl } from './social.js';
 const $ = s => document.querySelector(s);
 const h = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const paths = {
@@ -343,9 +344,81 @@ function editTask(task){
     notice(task?'Задача сохранена':'Задача создана');
   });
 }
+function networkIcon(key) {
+  const shape = {
+    instagram:'M8 3H16Q21 3 21 8V16Q21 21 16 21H8Q3 21 3 16V8Q3 3 8 3 M16 12a4 4 0 1 1-8 0 4 4 0 1 1 8 0 M17 7h.1',
+    x:'M3 3h5l13 18h-5z M20 3l-7 8M11 13l-7 8',
+    tiktok:'M13 3h3q0 4 5 5v3q-3 0-5-2v6a6 6 0 1 1-7-6v3a3 3 0 1 0 4 3z',
+    telegram:'M2 11L22 3l-4 18-8-6 7-7-9 6z',
+    youtube:'M6 5H18Q22 5 22 12T18 19H6Q2 19 2 12T6 5 M10 9l5 3-5 3z',
+    vk:'M2 6q2 12 11 12v-5q4 1 7 5M10 6h3v7q5-2 7-7',
+    threads:'M20 9Q19 3 12 3 4 3 4 12t8 9q8 0 8-6c0-6-12-5-11-1 1 4 7 2 6-4q-1-5-6-2',
+    site:'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M3 12h18M12 3q-8 9 0 18 8-9 0-18'
+  };
+  return `<svg aria-hidden="true" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round" stroke-linecap="round"><path d="${shape[key]}"/></svg>`;
+}
+
+function socialLinks(record, compact=false) {
+  const links = Object.entries(networks).map(([key,[name]])=>{
+    const url = record.socials?.[key];
+    if (!url) return '';
+    const label = h(name+' · '+record.name);
+    return `<a class="network ${key}" href="${h(url)}" target="_blank" rel="noopener noreferrer" title="${label}" aria-label="${label}">${networkIcon(key)}${compact?'':name+ico('arrow',12)}</a>`;
+  }).join('');
+  return links ? `<div class="networks">${links}</div>` : '';
+}
+
+function socialFields(values={}) {
+  const box=document.createElement('section');
+  box.className='social-editor';
+  box.innerHTML=`<strong>Соцсети и сайт</strong><p>Выберите площадку и вставьте @ник или ссылку.</p>
+    <div class="networks">${Object.entries(networks).map(([key,[name]])=>
+      `<button type="button" class="network ${key}" data-key="${key}">${networkIcon(key)}${name}</button>`).join('')}</div>`;
+  $('#form textarea').closest('label').after(box);
+  for(const button of box.querySelectorAll('button')) {
+    const key=button.dataset.key, [name,domain]=networks[key];
+    function add(value='') {
+      const row=document.createElement('div');
+      row.className='network-row';
+      row.innerHTML=`<label>${name}<input autocomplete="off" spellcheck="false" maxlength="2048" placeholder="${domain?'@ник или ссылка':'example.com'}"></label>
+        <button type="button" class="iconbtn" aria-label="Удалить ${name}">${ico('close')}</button><small></small>`;
+      box.append(row);
+      button.hidden=true;
+      const input=row.querySelector('input'), preview=row.querySelector('small');
+      input.dataset.key=key;
+      input.value=value;
+      input.oninput=()=>{
+        input.setCustomValidity('');
+        preview.textContent='';
+        if(!input.value.trim()) return;
+        try {
+          const url=profileUrl(key,input.value);
+          preview.innerHTML=`<a href="${h(url)}" target="_blank" rel="noopener noreferrer">${h(url.slice(8))} ${ico('arrow',12)}</a>`;
+        } catch(e) {
+          input.setCustomValidity(e.message);
+          preview.textContent=e.message;
+        }
+      };
+      input.oninput();
+      row.querySelector('button').onclick=()=>{row.remove();button.hidden=false;button.focus();};
+      if(!value) input.focus();
+    }
+    button.onclick=()=>add();
+    if(values[key]) add(values[key]);
+  }
+  return data=>{
+    const socials={};
+    for(const input of box.querySelectorAll('input')) {
+      if(input.value.trim()) socials[input.dataset.key]=profileUrl(input.dataset.key,input.value);
+    }
+    return {...Object.fromEntries(data),socials};
+  };
+}
+
 function createModel() {
   panel('Новая модель', `<form id="form"><label>Имя модели<input name="name" required maxlength="160" autocomplete="off"></label><label>Описание <small>необязательно</small><textarea name="body" rows="3" maxlength="100000"></textarea></label><div id="error" role="alert"></div><div class="formfoot"><button class="primary" type="submit">Создать модель</button></div></form>`);
-  submit(d=>api('/api/models',Object.fromEntries(d)), created=>{
+  const payload=socialFields();
+  submit(d=>api('/api/models',payload(d)), created=>{
     location.assign(modelUrl('/#overview',created.id));
   });
 }
@@ -410,7 +483,7 @@ async function catalogue() {
         const portrait = m.portrait ? `<img loading="lazy" src="${h(imageUrl({id:m.portrait,updated:m.updated},m.id))}" alt="">` : ico('person',42);
         const current = m.id === modelId ? '<small class="status"><i></i>Текущая</small>' : '';
         return `<article class="model-entry"><a class="model-card" href="${modelUrl('/#overview',m.id)}"><div class="model-cover">${portrait}${current}</div><div class="model-caption"><strong>${h(m.name)}</strong>${ico('arrow',15)}<small>Материалов · ${m.count}</small></div></a>
-          <button class="iconbtn move-trash" data-trash="${h(m.id)}" aria-label="Переместить ${h(m.name)} в корзину" title="Переместить в корзину">${ico('trash',16)}</button></article>`;
+          ${socialLinks(m,true)}<button class="iconbtn move-trash" data-trash="${h(m.id)}" aria-label="Переместить ${h(m.name)} в корзину" title="Переместить в корзину">${ico('trash',16)}</button></article>`;
       }).join('') || (models.length?'<p class="empty">Моделей с таким именем нет.</p>':'<p class="empty">Нет активных моделей. Создайте модель или восстановите её из корзины.</p>');
     }
     input.oninput = filter;
@@ -475,7 +548,7 @@ function overview(){
     <div class="profile-copy">
       <a class="eyebrow" href="#models">Модели ${ico('right',12)} Профиль</a>
       <h1>${h(model.name)}</h1>${model.body?`<p>${h(model.body)}</p>`:''}
-      <div class="profile-actions">${addButton()}<a class="secondary" href="#spec">Мастер-спека ${ico('arrow',15)}</a></div>
+      <div class="networks profile-socials">${socialLinks(model)}<button class="network" id="edit-socials">${ico(Object.keys(model.socials||{}).length?"pen":"plus",14)}Соцсети</button></div><div class="profile-actions">${addButton()}<a class="secondary" href="#spec">Мастер-спека ${ico('arrow',15)}</a></div>
       <div class="metrics">${stats.map(([url,label,value])=>`<a href="#${url}"><span>${label}</span><strong>${value}</strong></a>`).join('')}</div>
     </div>
     ${photo?`<a class="preview" href="#item/${photo.id}" aria-label="Открыть мастер-фото"><img src="${imageUrl(photo)}" alt="${h(photo.title)}"><span>${ico('arrow',17)}</span></a>`:`<div class="print" aria-hidden="true">${lineArt()}</div>`}
@@ -750,7 +823,7 @@ function render(live=false){
  else if(r==='overview'){title='Обзор архива';html=overview();}
  else if(r==='map'){
  title='Карта модели';html=pageHead('Карта связей',addButton())+`<section class="graphsection"><div class="graphframe"><div class="graphinfo"><b></b> ${items.length+1} узлов</div><div id="viewport"><div id="paper"></div></div><div class="controls"><button id="minus" aria-label="Уменьшить">${ico('minus',15)}</button><span id="scale"></span><button id="plus" aria-label="Увеличить">${ico('plus',15)}</button><button id="fit" title="Вписать граф" aria-label="Вписать граф">${ico('fit',15)}</button></div></div></section>`;
- }else if(r==='spec'){title='Мастер-спека';html=`<div class="detail"><div class="detail-head">${ico('spec')}<small>Мастер-спека</small>${editButton}${addButton()}</div><h1>${h(model.name)}</h1><p class="bodytext">${h(model.body)}</p></div>${heading('Мастер-промпты')}${cards(items.filter(i=>i.kind==='prompt'))}${heading('Референсы и лор')}${cards(items.filter(i=>['photo','lore'].includes(i.kind)))}`;
+ }else if(r==='spec'){title='Мастер-спека';html=`<div class="detail"><div class="detail-head">${ico('spec')}<small>Мастер-спека</small>${editButton}${addButton()}</div><h1>${h(model.name)}</h1>${socialLinks(model)}<p class="bodytext">${h(model.body)}</p></div>${heading('Мастер-промпты')}${cards(items.filter(i=>i.kind==='prompt'))}${heading('Референсы и лор')}${cards(items.filter(i=>['photo','lore'].includes(i.kind)))}`;
  }else if(r.startsWith('item/')&&i){title=i.title;if(!sameVideo)html=detail(i);}
  else if(r==='library'||r==='favorites'||(r.startsWith('folder/')&&types[id])){
    title=r==='library'?'Все материалы':r==='favorites'?'Избранное':types[id][0];
@@ -782,6 +855,7 @@ function render(live=false){
    if(previousScroll) $('#viewport').scrollTo(...previousScroll);
  }
  syncVideoPreviews();
+ if($('#edit-socials'))$('#edit-socials').onclick=()=>{editModel();$('.social-editor button:not([hidden]),.social-editor input')?.focus();};
  if($('#edit'))$('#edit').onclick=()=>r==='spec'?editModel():editItem(i);
  if(i?.kind==='set' && $('.thumbnails')) $('.thumbnails').onclick=e=>{
    const button=e.target.closest('[data-frame]');
@@ -1137,7 +1211,8 @@ function submit(handler,afterSave){
 const footer='<div id="error" role="alert"></div><div class="formfoot"><button class="primary" type="submit">Сохранить</button></div></form>';
 function editModel(){
  panel('Мастер-спека',`<form id="form"><label>Имя модели<input name="name" required maxlength="160" value="${h(model.name)}"></label><label>Описание и правила образа<textarea name="body" rows="8">${h(model.body)}</textarea></label>${footer}`);
- submit(d=>api('/api/model',Object.fromEntries(d)));
+ const payload=socialFields(model.socials);
+ submit(d=>api('/api/model',payload(d)));
 }
 function readImage(file) {
   return new Promise((resolve,reject)=>{

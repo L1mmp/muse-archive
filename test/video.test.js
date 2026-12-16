@@ -128,7 +128,7 @@ test('authenticated MP4 upload, live changes and streaming survive an archive re
   assert.equal((await fetch(base + '/api/events', { headers: { Cookie: second, Origin: 'https://other.invalid' } })).status, 403);
   events = await watchArchive(base, second);
   const initial = await events.next();
-  const modelResponse = await post(base, '/api/models', { name: 'Model', body: 'Original profile' }, first);
+  const modelResponse = await post(base, '/api/models', { name: 'Model', body: 'Original profile', socials: {instagram:'@muse'} }, first);
   assert.equal(modelResponse.status, 201);
   const { id } = await modelResponse.json();
   const model = '?model=' + id;
@@ -136,6 +136,10 @@ test('authenticated MP4 upload, live changes and streaming survive an archive re
   assert.equal(await events.next(), instance + ':1');
   assert.equal((await post(base, '/api/model' + model, { name: 'Model', body: 'Updated profile' }, first)).status, 200);
   assert.equal(await events.next(), instance + ':2');
+
+  const catalog = await (await fetch(base + '/api/models', {headers:{Cookie:second}})).json();
+  assert.equal(catalog.find(m=>m.id===id).socials.instagram,'https://instagram.com/muse');
+  assert.equal((await post(base, '/api/model'+model, {name:'Model', socials:{x:'https://example.com/name'}}, first)).status,400);
 
   const linked = { kind: 'video', title: 'Linked video', body: 'Saved description', url: 'https://example.com/previous.mp4', links: [] };
   const linkedResponse = await post(base, '/api/items' + model, linked, first);

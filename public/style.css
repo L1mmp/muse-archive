@@ -424,3 +424,23 @@ main:has(.signin) { min-height: 100dvh; display: grid; place-items: center; padd
   .task { padding-left: 13px }
   .task-form input:not([type=checkbox]),.task-form textarea,.task-form select { font-size: 16px }
 }
+
+.networks { display:flex; flex-wrap:wrap; gap:6px; align-items:center; max-width:100% }
+.network { display:inline-flex; gap:6px; align-items:center; justify-content:center; min-height:34px; padding:6px 11px; border-radius:20px; border:1px solid var(--line); background:var(--surface); font-size:12px; font-weight:550; color:var(--text); transition:background .15s, border-color .15s }
+.network.instagram { --brand:light-dark(#bd2869,#ff86bf) }
+.network.telegram,.network.vk { --brand:light-dark(#1268a8,#70bcff) }
+.network.youtube { --brand:light-dark(#ca2020,#ff7373) }
+.network.tiktok { --brand:var(--cyan) }
+.network svg:first-child { color:var(--brand,currentColor) }
+.network:hover,.network:focus-visible { background:color-mix(in srgb,var(--brand,var(--iris)) 9%,var(--surface)); border-color:var(--brand,var(--iris)) }
+.profile-socials,.detail .networks { margin-top:12px }
+#edit-socials { border-style:dashed; color:var(--secondary-text); background:transparent }
+.model-entry > .networks { padding:0 52px 14px 14px; margin-top:-1px; border:1px solid var(--line); border-top:0; background:var(--surface) }
+.model-entry:has(.networks) .model-card { border-bottom:0; border-radius:12px 12px 0 0 }
+.model-entry .network { width:34px; padding:0 }
+.social-editor { border-block:1px solid var(--line); padding:14px 0; margin:16px 0; font-size:13px }
+.social-editor p { color:var(--muted); margin:4px 0 12px; font-size:12px }
+.network-row { display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:end; column-gap:6px }
+form .network-row label:not(.check) { margin:12px 0 0; min-width:0 }
+.network-row small { color:var(--iris); overflow-wrap:anywhere; margin-top:4px }
+.network-row small a { color:var(--cyan) }

@@ -1,3 +1,4 @@
+import { normalizeSocials } from './public/social.js';
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -185,7 +186,7 @@ function listModels(trashed = false) {
     if (trashed) return { id, name: profile.name, count: profile.trashedCount, trashedAt: profile.trashedAt };
     const items = readItems(base);
     const portrait = items.find(i=>i.kind === 'photo' && i.file);
-    return { id, name: profile.name, count: items.length, portrait: portrait?.id || '', updated: portrait?.updated || '' };
+    return { id, name: profile.name, socials: profile.socials, count: items.length, portrait: portrait?.id || '', updated: portrait?.updated || '' };
   });
 }
 function changeTrash(data, restore) {
@@ -483,7 +484,7 @@ const server = http.createServer({ requestTimeout: 120000 }, async (req, res) =>
         });
       }
       let file;
-      if (['/', '/style.css', '/app.js', '/inter.woff2', '/Inter-LICENSE.txt'].includes(route)) file = path.join(root, 'public', route === '/' ? 'index.html' : route.slice(1));
+      if (['/', '/style.css', '/app.js', '/social.js', '/inter.woff2', '/Inter-LICENSE.txt'].includes(route)) file = path.join(root, 'public', route === '/' ? 'index.html' : route.slice(1));
       else if (route.startsWith('/image/')) {
         const [id, ...parts] = route.slice(7).split('/');
         const base = modelDirectory(modelId);
@@ -584,17 +585,24 @@ const server = http.createServer({ requestTimeout: 120000 }, async (req, res) =>
     if (route === '/api/model' || route === '/api/models') {
       const name = str(data.name, 160), body = str(data.body ?? '', 100000);
       if (!name) fail(400, 'Добавьте имя модели.');
+      const base = route === '/api/model' ? modelDirectory(modelId) : null;
+      let socials;
+      try {
+        socials = data.socials === undefined && base
+          ? JSON.parse(fs.readFileSync(specFile(base))).socials ?? {}
+          : normalizeSocials(data.socials === undefined ? {} : data.socials);
+      } catch (error) { fail(400, error.message); }
       if (route === '/api/models') {
         const id = randomUUID();
         const base = path.join(modelsDir, id);
         initializeFolders(base);
-        write(specFile(base), { name, body });
+        write(specFile(base), { name, body, socials });
         notifyArchiveChanged();
-        return reply(201, { id, name, body });
+        return reply(201, { id, name, body, socials });
       }
-      write(specFile(modelDirectory(modelId)), { name, body });
+      write(specFile(base), { name, body, socials });
       notifyArchiveChanged();
-      return reply(200, { name, body });
+      return reply(200, { name, body, socials });
     }
     const base = modelDirectory(modelId);
     const entries = readEntries(base);
