@@ -69,7 +69,7 @@ test('Diagnostics keep the size error in the tab when reporting fails', async ({
   await expect(logs.locator('.admin-log-row')).toHaveCount(1);
 });
 
-test('Diagnostics show server validation and early rejections for the current user', async ({page}) => {
+test('Diagnostics show server validation and early rejections in Admin', async ({page}) => {
   const statuses = await page.evaluate(async () => {
     const url = '/api/admin/telegram';
     const form = new FormData();
@@ -109,7 +109,7 @@ test('model deep link shows every Admin section with common ad filters enabled',
   const nav = page.getByRole('navigation',{name:'Muse Admin'});
   await expect(nav).toBeVisible();
   await expect(page.locator('h1')).toBeVisible();
-  await expect(button(page,'Создать локальный профиль')).toBeVisible();
+  await expect(button(page,'Создать общий профиль')).toBeVisible();
   await create(page,'Тестовый профиль');
   for (const [section,content] of [
     ['Каналы и ИИ','Общие теги'], ['Расписание','Часы активности'],
@@ -129,7 +129,7 @@ async function create(page, first) {
   await expect(page.locator('h1')).toHaveText(first);
 }
 
-test('Admin stores a profile and avatar privately, keeps the archive location and handles logout', async ({page}) => {
+test('Admin shares the profile and avatar between members and requires login', async ({page}) => {
   await link(page,'Задачи').click();
   await link(page,'Muse Admin').click();
   await create(page, 'Ира');
@@ -160,8 +160,37 @@ test('Admin stores a profile and avatar privately, keeps the archive location an
   await page.getByLabel('Логин').fill('second');
   await page.getByLabel('Пароль').fill('second-test-password');
   await button(page,'Войти').click();
-  await expect(page.getByText('Первый аккаунт')).toBeVisible();
-  expect((await page.request.get(photo)).status()).toBe(404);
+  await expect(page.getByText('Ира Лис',{exact:true})).toBeVisible();
+  expect((await page.request.get(photo)).status()).toBe(200);
+});
+
+test('Admin syncs both ways and keeps unsaved edits when the other member saves', async ({page,browser,baseURL}) => {
+  const second = await browser.newPage({baseURL});
+  try {
+    await second.goto('/#admin');
+    await second.getByLabel('Логин').fill('second');
+    await second.getByLabel('Пароль').fill('second-test-password');
+    await button(second,'Войти').click();
+    await expect(second.getByText('Первый аккаунт')).toBeVisible();
+    await link(page,'Muse Admin').click();
+    await create(page,'Оля');
+    await second.locator('.admin-card').filter({hasText:'Оля'}).click();
+    await page.getByLabel('О себе').fill('Черновик первого');
+    await second.getByLabel('О себе').fill('Версия второго');
+    await button(second,'Сохранить профиль').click();
+    await expect(page.locator('#admin-changes')).toBeVisible();
+    await expect(page.getByLabel('О себе')).toHaveValue('Черновик первого');
+    await button(page,'Сохранить профиль').click();
+    await expect(page.locator('main [role=alert]')).toContainText('изменились');
+    await button(page,'Сбросить правки и обновить').click();
+    await expect(page.getByLabel('О себе')).toHaveValue('Версия второго');
+    await link(page,'Все аккаунты').click();
+    await button(second,'Удалить аккаунт').click();
+    await button(second,'Удалить из Muse Admin').click();
+    await expect(page.getByText('Первый аккаунт')).toBeVisible();
+  } finally {
+    await second.close();
+  }
 });
 
 test('bulk hours, midnight overlap and channels persist, deletion removes a profile', async ({page}) => {
@@ -223,7 +252,7 @@ test('Admin rejects stale edits, cross-origin submissions and invalid schedules 
 test('phone switches modes, edits a story and returns to the archive without overflow', async ({page}) => {
   await page.setViewportSize({width:320,height:680});
   await link(page,'Muse Admin').click();
-  await expect(button(page,'Создать локальный профиль')).toBeVisible();
+  await expect(button(page,'Создать общий профиль')).toBeVisible();
   await create(page,'Аня');
   await link(page,'Сторис').click();
   await page.locator('#admin-story-file').setInputFiles(pixel);

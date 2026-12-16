@@ -1,5 +1,6 @@
 import asyncio
 import base64
+import hashlib
 import json
 import os
 import shutil
@@ -141,6 +142,70 @@ class StoreTests(unittest.TestCase):
         db.write("delete", {}, state()["revision"], a)
         with db.transaction() as con:
             self.assertEqual(con.execute("SELECT COUNT(*) FROM schedules").fetchone()[0], 1)
+
+    def test_admin_merges_members_once_and_preserves_links(self):
+        def state(store):
+            return admin.run(store, {"action": "state"})
+
+        def old_store(login):
+            return admin.Store(self.root / (hashlib.sha256(login.encode()).hexdigest() + ".sqlite"))
+
+        members = ["first", "second"]
+        hours = {"start": "12:00", "end": "18:00", "warm": 5}
+        for login in members + ["unrelated"]:
+            old = old_store(login)
+            created = old.write("create", {"first": "Аня"}, state(old)["revision"])
+            ident = created["selected"]
+            old.write("profile", {"user": "fox", "bio": login}, created["revision"], ident)
+            old.write("tags", {"add": "общий " + login}, state(old)["revision"])
+            old.diagnostic("test", login)
+        first = old_store("first")
+        first.write("settings", {"duration": 40}, state(first)["revision"])
+        with first.transaction() as db:
+            db.execute("DROP TABLE telegram_connections")
+        second = old_store("second")
+        second.write("profile", {"photo": "data:image/png;base64," + PNG}, state(second)["revision"], 1)
+        second.write("schedule", {"accounts": [1], "schedule": hours}, state(second)["revision"])
+        second.write("channel", {"add": "news"}, state(second)["revision"], 1)
+        admin.register_telegram(second, SimpleNamespace(id=42, first_name="Тест"), b"fixture", state(second)["revision"])
+
+        shared = admin.shared_store(self.root, members)
+        merged = state(shared)
+        self.assertEqual(merged["tags"], ["общий", "first", "second"])
+        self.assertEqual(merged["duration"], 40)
+        self.assertEqual(len(shared.diagnostics()), 2)
+        a, b, c = merged["accounts"]
+        self.assertEqual((a["name"], a["user"], a["bio"]), ("Аня", "fox", "first"))
+        self.assertEqual((b["name"], b["user"], b["bio"]), ("Аня (2)", "", "second"))
+        self.assertIsNone(a["schedule"])
+        self.assertEqual(b["schedule"]["start"], hours["start"])
+        self.assertEqual(b["channels"], ["@news"])
+        self.assertEqual(shared.photo(b["id"]), ("image/png", base64.b64decode(PNG)))
+        self.assertTrue(c["telegram"])
+        self.assertNotIn("fixture", json.dumps(merged))
+        with self.assertRaises(Problem) as stale:
+            shared.write("delete", {}, state(second)["revision"], 1)
+        self.assertEqual(stale.exception.status, 409)
+        shared.write("delete", {}, merged["revision"], b["id"])
+        self.assertEqual(state(admin.shared_store(self.root, members)), state(shared))
+        self.assertEqual(state(second)["accounts"][0]["name"], "Аня")
+
+    def test_admin_migration_can_retry_after_interrupted_merge(self):
+        members = ["first", "second"]
+        for login in members:
+            path = self.root / (hashlib.sha256(login.encode()).hexdigest() + ".sqlite")
+            old = admin.Store(path)
+            revision = admin.run(old, {"action": "state"})["revision"]
+            admin.register_telegram(old, SimpleNamespace(id=42, first_name=login), b"fixture", revision)
+        with old.transaction() as db:
+            db.execute("UPDATE settings SET tags='invalid'")
+        with self.assertRaises(json.JSONDecodeError):
+            admin.shared_store(self.root, members)
+        with old.transaction() as db:
+            db.execute("UPDATE settings SET tags='[]'")
+        merged = admin.run(admin.shared_store(self.root, members), {"action": "state"})
+        self.assertEqual([a["name"] for a in merged["accounts"]], members)
+        self.assertEqual([a["telegram"] for a in merged["accounts"]], [True, False])
 
     def test_social_links(self):
         for key, raw, expected in (

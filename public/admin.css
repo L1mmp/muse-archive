@@ -17,6 +17,8 @@
 #admin sup { font:500 14px var(--mono); letter-spacing:0; color:var(--muted); vertical-align:top }
 #admin .pagehead select { width:auto; max-width:min(100%,240px); background:var(--surface) }
 #admin-content { min-width:0 }
+#admin-changes { background:var(--surface); border:1px solid var(--iris); border-radius:12px; padding:14px 18px; margin-bottom:16px }
+#admin-changes p { margin-bottom:6px }
 .admin-welcome { text-align:center; display:grid; justify-items:center; gap:14px; padding:clamp(38px,7vw,100px) 18px }
 .admin-welcome h2 { font-size:24px }
 .admin-welcome p { max-width:370px; margin-bottom:8px }

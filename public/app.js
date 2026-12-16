@@ -158,6 +158,7 @@ function load(live=false){
     else if(route()==='guideline') await $('#guideline')?.refresh();
     else if(favoritesChanged) refreshFavorites();
     else if(route()==='models' || route()==='trash') catalogue();
+    if(live && inAdmin()) await admin?.refresh();
     if(changed) $('#query')?.dispatchEvent(new Event('input'));
     if(initial) {
       connectEvents();
@@ -1230,6 +1231,7 @@ document.addEventListener('focusout',()=>{
 });
 reducedMotion.addEventListener('change',syncPreviewMotion);
 dialog.addEventListener('close',()=>{
+  if(inAdmin()) admin?.resume();
   if(!dialog.open && $('#tokens')) $('#panel').replaceChildren();
   if(pendingSwitch) refreshLive();
   dialog.classList.remove('viewer');

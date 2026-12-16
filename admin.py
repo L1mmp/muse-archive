@@ -4,6 +4,7 @@ Called by the archive server after session and origin checks.
 """
 
 import base64
+import hashlib
 import json
 import re
 import sqlite3
@@ -112,15 +113,84 @@ def shared_hours(accounts, limit):
     return f"{clock(start)} – {clock(start + duration)} · {duration} мин"
 
 
+def available_identity(db, first, last, handle):
+    if handle and db.execute("SELECT 1 FROM accounts WHERE lower(user)=lower(?)", (handle,)).fetchone():
+        handle = ""
+    original = first
+    suffix = 1
+    while db.execute("SELECT 1 FROM accounts WHERE name_key=?", (display(first, last),)).fetchone():
+        suffix += 1
+        ending = f" ({suffix})"
+        first = original[:32 - len(ending)] + ending
+    return first, handle
+
+
+def shared_store(directory, logins):
+    legacy = [directory / (hashlib.sha256(login.encode()).hexdigest() + ".sqlite") for login in logins]
+    return Store(directory / "shared.sqlite", legacy=legacy)
+
+
+def migrate_workspaces(db, paths):
+    """Merge only the two archive members' databases, once, in the schema transaction."""
+    tags, logs = {}, []
+    settings = None
+    for index, path in enumerate(paths):
+        if not path.is_file():
+            continue
+        source = f"legacy{index}"
+        db.execute(f"ATTACH DATABASE ? AS {source}", (path.resolve().as_uri() + "?mode=ro",))
+        tables = {r[0] for r in db.execute(f"SELECT name FROM {source}.sqlite_schema WHERE type='table'")}
+        old = db.execute(f"SELECT * FROM {source}.settings").fetchone()
+        tags.update(dict.fromkeys(json.loads(old["tags"])))
+        if settings is None or (not settings["revision"] and old["revision"]):
+            settings = old
+        if "diagnostics" in tables:
+            logs.extend(db.execute(f"SELECT created_at,event,detail FROM {source}.diagnostics ORDER BY id"))
+
+        for row in db.execute(f"SELECT id,first,last,user FROM {source}.accounts ORDER BY id"):
+            first, handle = available_identity(db, row["first"], row["last"], row["user"])
+            old_id = row["id"]
+            ident = db.execute(
+                f"""INSERT INTO accounts(id,first,last,name_key,user,bio,prompt,ai,photo,kind,photo_rev,meta,channels)
+                    SELECT CASE WHEN NOT EXISTS(SELECT 1 FROM main.accounts WHERE id=?) THEN id END,
+                           ?,last,?,?,bio,prompt,ai,photo,kind,photo_rev,meta,channels
+                    FROM {source}.accounts WHERE id=?""",
+                (old_id, first, display(first, row["last"]), handle, old_id),
+            ).lastrowid
+            db.execute(
+                f"INSERT INTO schedules SELECT ?,start,end,warm FROM {source}.schedules WHERE account=?",
+                (ident, old_id),
+            )
+            if "telegram_connections" in tables:
+                db.execute(
+                    f"""INSERT INTO telegram_connections(account,telegram_id,session,connected_at)
+                        SELECT ?,telegram_id,session,connected_at FROM {source}.telegram_connections
+                        WHERE account=? ON CONFLICT(telegram_id) DO NOTHING""",
+                    (ident, old_id),
+                )
+    if settings is not None:
+        db.execute(
+            "UPDATE settings SET duration=?,compact=?,tags=?",
+            (settings["duration"], settings["compact"], json.dumps(list(tags))),
+        )
+    db.executemany(
+        "INSERT INTO diagnostics(created_at,event,detail) VALUES(?,?,?)",
+        sorted(logs, key=lambda row: row["created_at"])[-100:],
+    )
+    db.execute("PRAGMA main.user_version=1")
+
+
 class Store:
-    def __init__(self, path):
+    def __init__(self, path, *, legacy=None):
         self.path = Path(path)
         self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         self.telegram_upload_root = self.path.with_name(self.path.name + ".telegram")
         self.telegram_upload_root.mkdir(mode=0o700, parents=True, exist_ok=True)
-        with closing(sqlite3.connect(self.path)) as db:
+        with closing(sqlite3.connect(self.path, uri=True)) as db:
+            db.row_factory = sqlite3.Row
             db.executescript("""
                 PRAGMA journal_mode=WAL;
+                PRAGMA foreign_keys=ON;
                 BEGIN IMMEDIATE;
                 CREATE TABLE IF NOT EXISTS accounts(
                     id INTEGER PRIMARY KEY AUTOINCREMENT, first TEXT NOT NULL, last TEXT NOT NULL DEFAULT '',
@@ -154,6 +224,8 @@ class Store:
                 );
                 INSERT OR IGNORE INTO settings(id) VALUES(1);
             """)
+            if legacy is not None and db.execute("PRAGMA main.user_version").fetchone()[0] == 0:
+                migrate_workspaces(db, legacy)
             db.commit()
 
     @contextmanager
@@ -169,7 +241,7 @@ class Store:
                         (expected,),
                     )
                     if not changed.rowcount:
-                        raise Problem(409, "Данные изменились в другой вкладке. Обновите страницу.")
+                        raise Problem(409, "Данные в общей админке изменились. Обновите страницу перед сохранением.")
                 yield db
 
     @staticmethod
@@ -375,13 +447,7 @@ def register_telegram(store, user, session, revision):
             first = (getattr(user, "first_name", None) or getattr(user, "username", None) or "Telegram")[:32]
             last = (getattr(user, "last_name", None) or "")[:32]
             handle = (getattr(user, "username", None) or "")[:33]
-            if db.execute("SELECT 1 FROM accounts WHERE lower(user)=lower(?)", (handle,)).fetchone():
-                handle = ""
-            original = first
-            suffix = 1
-            while db.execute("SELECT 1 FROM accounts WHERE name_key=?", (display(first, last),)).fetchone():
-                suffix += 1
-                first = original[: max(1, 32 - len(str(suffix)) - 3)] + f" ({suffix})"
+            first, handle = available_identity(db, first, last, handle)
             ident = db.execute(
                 "INSERT INTO accounts(first,last,user,name_key) VALUES(?,?,?,?)",
                 (first, last, handle, display(first, last)),

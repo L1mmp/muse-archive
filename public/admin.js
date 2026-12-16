@@ -17,6 +17,7 @@ export function createAdmin({ api, h, ico, panel, notice, dialog }) {
   const drafts = new Map(), library = [], templates = {};
   const pendingReports = new Set(), localFailures = [];
   let version = 0, root, section, accountId, state, disposed = false, writing;
+  let deferred = false;
   let query = '', scope = 'all', order = 'id', view = 'grid';
 
   function release(files) {
@@ -33,6 +34,7 @@ export function createAdmin({ api, h, ico, panel, notice, dialog }) {
   }
   async function mount(container, [page = 'accounts', id]) {
     root = container;
+    deferred = false;
     section = page;
     accountId = Number(id);
     container.innerHTML = '<div class="skeleton" role="status" aria-label="Загрузка Muse Admin"></div>';
@@ -49,6 +51,54 @@ export function createAdmin({ api, h, ico, panel, notice, dialog }) {
       container.innerHTML = `<div class="empty"><p>${h(e.message)}</p><button class="secondary">Повторить</button></div>`;
       container.querySelector('button').onclick = () => mount(container, [page,id]);
     }
+  }
+
+  function hasEdits() {
+    if ($('form[data-photo-changed], [data-mark]:checked')) return true;
+    return [...root.querySelectorAll('form input, form textarea')].some(field =>
+      field.type === 'checkbox' ? field.checked !== field.defaultChecked : field.value !== field.defaultValue);
+  }
+
+  async function refresh() {
+    const container = root, previous = state;
+    if (disposed || !container?.isConnected || !$('.admin-main') || section === 'media') return;
+    if (dialog.open || writing) {
+      deferred = true;
+      return;
+    }
+    const next = await request();
+    if (disposed || !container.isConnected || previous !== state || next.revision === state.revision) return;
+    if (dialog.open || writing) {
+      deferred = true;
+      return;
+    }
+    const apply = () => {
+      if (previous !== state || !container.isConnected || writing) return;
+      const search = $('#admin-search') || $('#admin-filter[type=search]');
+      const focused = search && search === document.activeElement;
+      const selection = focused && [search.selectionStart, search.selectionEnd];
+      if (next.revision.split('-')[0] !== state.revision.split('-')[0]) reset();
+      state = next;
+      render();
+      const replacement = search && $('#' + search.id);
+      if (replacement && section === 'schedule') {
+        replacement.value = search.value;
+        replacement.oninput();
+      }
+      if (focused && replacement) {
+        replacement.focus();
+        replacement.setSelectionRange(...selection);
+      }
+    };
+    if (!hasEdits()) return apply();
+    const changes = $('#admin-changes');
+    changes.hidden = false;
+    changes.querySelector('button').onclick = apply;
+  }
+  function resume() {
+    if (!deferred || dialog.open || writing) return;
+    deferred = false;
+    refresh().catch(e => notice(e.message));
   }
 
   async function save(action, payload, id, message, redirect) {
@@ -89,6 +139,7 @@ export function createAdmin({ api, h, ico, panel, notice, dialog }) {
     } finally {
       writing = undefined;
       target.inert = false;
+      resume();
     }
   }
 
@@ -99,7 +150,7 @@ export function createAdmin({ api, h, ico, panel, notice, dialog }) {
     const active = personal ? 'accounts' : section;
     const pageTitle = personal ? profile?.name : links.find(([key]) => key === active)?.[1];
     if (!pageTitle) {
-      root.innerHTML = '<a class="secondary" href="#admin">← Все аккаунты</a>';
+      root.innerHTML = '<div class="admin-box box"><p>Аккаунт или раздел недоступен.</p><a class="secondary" href="#admin">← Все аккаунты</a></div>';
       return;
     }
     document.title = pageTitle + ' · Muse Admin';
@@ -114,6 +165,10 @@ export function createAdmin({ api, h, ico, panel, notice, dialog }) {
       </div>
       ${personal ? `<nav class="admin-tabs" aria-label="Аккаунт">${[['profile','Профиль'],['channels','Каналы и ИИ'],['stories','Сторис'],['dialogs','Диалоги'],['comments','Комментарии']]
         .map(([key,text])=>`<a href="${url(key,profile.id)}" ${key===section?'aria-current="page"':''}>${text}</a>`).join('')}</nav>` : ''}
+      <div id="admin-changes" role="status" hidden>
+        <p>В общей админке появились изменения. Ваши правки ещё не сохранены.</p>
+        <button type="button" class="text-action">Сбросить правки и обновить</button>
+      </div>
       <div class="admin-error" role="alert"></div><div id="admin-content"></div></section>`;
     if (personal) $('#admin-choose').onchange = e => location.hash = url(section, e.target.value);
     const body = $('#admin-content');
@@ -124,9 +179,9 @@ export function createAdmin({ api, h, ico, panel, notice, dialog }) {
     if (!accounts.length && ['accounts','channels','schedule'].includes(section)) {
       body.innerHTML = `<div class="admin-welcome box">
         <div class="admin-deck" aria-hidden="true">${ico('person',36)}${ico('person',36)}${ico('person',36)}</div>
-        <h2>Первый аккаунт</h2><p>Создайте профиль для каналов, расписания и черновиков сторис. Его увидите только вы.</p>
+        <h2>Первый аккаунт</h2><p>Оба участника архива смогут редактировать профиль, каналы и расписание.</p>
         <div class="admin-line"><button class="primary" id="admin-connect-first">${ico('link',16)}Подключить Telegram аккаунт</button>
-        <button class="secondary" id="admin-first">${ico('plus',16)}Создать локальный профиль</button></div>
+        <button class="secondary" id="admin-first">${ico('plus',16)}Создать общий профиль</button></div>
         <a class="text-action" href="#admin/dialogs">Диалоги Telegram ${ico('right',14)}</a></div>`;
       $('#admin-first').onclick = create;
       $('#admin-connect-first').onclick = connectTelegram;
@@ -234,7 +289,7 @@ export function createAdmin({ api, h, ico, panel, notice, dialog }) {
       <label>Фамилия<input name="last" maxlength="32" value="${h(p.last)}"></label></div>
       <label>Имя пользователя<input name="user" maxlength="33" placeholder="@username" value="${h(p.user)}"></label>
       <label>О себе<textarea rows="4" name="bio" maxlength="140">${h(p.bio)}</textarea></label>
-      <p>Изменения видны только вам в Muse Admin.</p>
+      <p>Профиль общий для обоих участников архива. Изменения сохраняются только в Muse Admin.</p>
       <div class="admin-line"><button class="primary">Сохранить профиль</button>
       <button class="text-action admin-danger" type="button" id="admin-remove">Удалить аккаунт</button></div></form>
       <div class="admin-stack"><div class="box admin-box" id="admin-profile-hours"></div>
@@ -244,6 +299,7 @@ export function createAdmin({ api, h, ico, panel, notice, dialog }) {
     $('#admin-upload').onclick = () => $('#admin-file').click();
     drawSchedule(p);
     function preview(photo) {
+      form.dataset.photoChanged = 'true';
       changes.photo = photo;
       changes.meta = photo ? template('photo') : null;
       $('#admin-photo').innerHTML = picture({...p,photo});
@@ -266,7 +322,7 @@ export function createAdmin({ api, h, ico, panel, notice, dialog }) {
       save('profile',{...Object.fromEntries(new FormData(form)),...changes},p.id,'Профиль сохранён');
     };
     $('#admin-remove').onclick = () => {
-      const confirm = popup('Удалить аккаунт?', `<p>Профиль «${name(p)}», его расписание и черновики будут удалены из Muse Admin. Восстановить их нельзя.</p>
+      const confirm = popup('Удалить аккаунт?', `<p>Профиль «${name(p)}» и его расписание будут удалены у обоих участников. Восстановить их нельзя.</p>
         <div class="formfoot"><button class="primary">Удалить из Muse Admin</button></div>`);
       confirm.onsubmit = e => { e.preventDefault(); save('delete',{},p.id,'Аккаунт удалён',()=>url('accounts')); };
     };
@@ -477,7 +533,7 @@ export function createAdmin({ api, h, ico, panel, notice, dialog }) {
   }
   function connectTelegram() {
     panel('Подключить Telegram аккаунт', `<form class="admin-form" id="admin-telegram-form">
-      <p>Выберите папку <code>tdata</code> уже авторизованного Telegram Desktop. Папка будет загружена на сервер и обработана там.</p>
+      <p>Выберите папку <code>tdata</code> уже авторизованного Telegram Desktop. Папка будет загружена на сервер и обработана там. Профиль и статус подключения увидят оба участника архива.</p>
       <label>Папка tdata<input id="admin-tdata" type="file" webkitdirectory directory multiple required></label>
       <label>Пароль папки <small>если задан в Telegram Desktop</small><input name="passcode" type="password" maxlength="256" autocomplete="off"></label>
       <p id="admin-tdata-info" role="status">Папка не выбрана.</p>
@@ -566,5 +622,5 @@ export function createAdmin({ api, h, ico, panel, notice, dialog }) {
       <small>Пароль папки используется только во время импорта и не сохраняется.</small></div>`;
     $('#admin-connect').onclick = connectTelegram;
   }
-  return { mount, dispose() { disposed=true; reset(); } };
+  return { mount, refresh, resume, dispose() { disposed=true; reset(); } };
 }

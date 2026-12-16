@@ -2,7 +2,6 @@
 
 import argparse
 import asyncio
-import hashlib
 import json
 import logging
 import os
@@ -12,6 +11,7 @@ import sqlite3
 import tempfile
 import uuid
 from contextlib import closing, suppress
+from functools import cached_property
 from pathlib import Path, PurePosixPath
 from urllib.parse import unquote
 
@@ -335,16 +335,14 @@ class Muse:
         self.feed = feed.Feed(self.db, self.vault.path)
         self.auth = accounts.Auth(self.db, bool(origin))
         self.admin_dir = path.with_name(path.name + ".admin")
-        self.stores = {}
         self.events = Events()
         self.media = metadata.Metadata()
         self.updates = Updates(os.getenv("MUSE_UPDATE_DIR"), os.getenv("MUSE_AUTO_UPDATE") == "1")
 
-    def store(self, login):
-        if login not in self.stores:
-            key = hashlib.sha256(login.encode()).hexdigest()
-            self.stores[login] = admin.Store(self.admin_dir / (key + ".sqlite"))
-        return self.stores[login]
+    @cached_property
+    def admin_store(self):
+        logins = [row[0] for row in self.db.execute("SELECT login FROM accounts ORDER BY rowid")]
+        return admin.shared_store(self.admin_dir, logins)
 
     async def handle(self, request):
         headers = {}
@@ -419,7 +417,7 @@ class Muse:
         meta = re.fullmatch("/api/metadata/(info|preview|apply|restore)", route)
         item = route == "/api/items" or route.startswith("/api/items/")
         if telegram:
-            req["telegram_store"] = self.store(login)
+            req["telegram_store"] = self.admin_store
             record_telegram_upload(req, "HTTP-запрос импорта получен")
             require(req.content_type == "multipart/form-data", "Выберите папку tdata.", 415)
         elif video:
@@ -461,12 +459,12 @@ class Muse:
         if route == "/api/events":
             return await self.events.stream(req, check)
         if route == "/api/admin":
-            return web.json_response(admin.run(self.store(login), {"action": "state"}))
+            return web.json_response(admin.run(self.admin_store, {"action": "state"}))
         if route == "/api/admin/logs":
-            return web.json_response(self.store(login).diagnostics())
+            return web.json_response(self.admin_store.diagnostics())
         photo = re.fullmatch(r"/api/admin/photo/([0-9]{1,15})", route)
         if photo:
-            mime, raw = self.store(login).photo(int(photo[1]))
+            mime, raw = self.admin_store.photo(int(photo[1]))
             return web.Response(
                 body=raw, content_type=mime, headers={"Cross-Origin-Resource-Policy": "same-origin"}
             )
@@ -509,7 +507,7 @@ class Muse:
         if route == "/api/admin/telegram":
             # Multipart is consumed by receive_telegram; the secret session is
             # never sent back to the browser or written to request logs.
-            result = await receive_telegram(req, self.store(login), check, "", "")
+            result = await receive_telegram(req, self.admin_store, check, "", "")
             self.events.changed()
             return web.json_response(result, status=201)
 
@@ -543,7 +541,7 @@ class Muse:
         data = await body(req, LIMITS.get(route, 65 * MIB))
         check()
         if route == "/api/admin/logs":
-            report_telegram_failure(self.store(login), data)
+            report_telegram_failure(self.admin_store, data)
             return web.json_response({"ok": True})
         if route == "/api/tokens":
             if data.get("action") == "create":
@@ -558,11 +556,13 @@ class Muse:
         if route == "/api/admin":
             require(data.get("action") not in ("state", "photo"), "Неизвестное действие.")
             try:
-                result = admin.run(self.store(login), data)
+                result = admin.run(self.admin_store, data)
             except sqlite3.IntegrityError:
                 raise Problem(409, "Имя или @username уже заняты.") from None
             except ValueError:
                 raise Problem(422, "Проверьте данные профиля.") from None
+            if data.get("action") != "preview":
+                self.events.changed()
             return web.json_response(result)
         if route == "/api/tasks":
             result = board.save_task(self.db, login, data)
