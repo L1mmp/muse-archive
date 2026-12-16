@@ -3,3 +3,4 @@ python-dotenv>=0.19,<2
 yarl>=1.8,<2
 Telethon==1.46.0
 opentele2==2.0.0
+tgcrypto>=1.2,<2

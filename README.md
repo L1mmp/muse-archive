@@ -133,7 +133,7 @@ location / {
     proxy_http_version 1.1;
     proxy_set_header Host $http_host;
     proxy_set_header Connection "";
-    client_max_body_size 65m;
+    client_max_body_size 512m;
     proxy_request_buffering off;
     proxy_buffering off;
     proxy_cache off;
