@@ -1,0 +1,124 @@
+import { test, expect, signIn } from './fixture.js';
+
+test.beforeEach(signIn);
+
+const link = (page, name) => page.getByRole('link', {name,exact:true});
+const button = (page, name) => page.getByRole('button', {name,exact:true});
+const pixel = { name:'sample.png', mimeType:'image/png', buffer:Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=', 'base64') };
+
+async function create(page, first) {
+  await button(page,'Добавить аккаунт').click();
+  await page.getByLabel('Имя аккаунта').fill(first);
+  await button(page,'Создать профиль').click();
+  await expect(page.locator('h1')).toHaveText(first);
+}
+
+test('Admin stores a profile and avatar privately, keeps the archive location and handles logout', async ({page}) => {
+  await link(page,'Задачи').click();
+  await link(page,'Muse Admin').click();
+  await create(page, 'Ира');
+  await page.getByLabel('Фамилия').fill('Лис');
+  await page.getByLabel('Имя пользователя').fill('@fox');
+  await page.getByLabel('О себе').fill('<тест>');
+  await page.locator('#ad-file').setInputFiles(pixel);
+  await expect(page.locator('#ad-photo img')).toHaveAttribute('src',/^data:image/);
+  await button(page,'Сохранить профиль').click();
+  await expect(page.locator('h1')).toHaveText('Ира Лис');
+  await page.reload();
+  await expect(page.getByLabel('О себе')).toHaveValue('<тест>');
+  await expect(page.getByLabel('Имя пользователя')).toHaveValue('fox');
+  const photo = await page.locator('#ad-photo img').getAttribute('src');
+  expect((await page.request.get(photo)).status()).toBe(200);
+  await link(page,'Вернуться в Muse Archive').click();
+  await link(page,'Задачи').click();
+  await link(page,'Muse Admin').click();
+  await expect(page.getByText('Ира Лис',{exact:true})).toBeVisible();
+  await link(page,'Вернуться в Muse Archive').click();
+  await expect(page).toHaveURL('/#tasks');
+  await link(page,'Muse Admin').click();
+  await page.getByLabel('Настройки',{exact:true}).click();
+  await button(page,'Выйти').click();
+  await expect(page.getByLabel('Логин')).toBeVisible();
+  expect((await page.request.get('/api/admin')).status()).toBe(401);
+  expect((await page.request.get(photo)).status()).toBe(401);
+  await page.getByLabel('Логин').fill('second');
+  await page.getByLabel('Пароль').fill('second-test-password');
+  await button(page,'Войти').click();
+  await expect(page.getByText('Первый аккаунт')).toBeVisible();
+  expect((await page.request.get(photo)).status()).toBe(404);
+});
+
+test('bulk hours, midnight overlap and channels persist, deletion removes a profile', async ({page}) => {
+  await link(page,'Muse Admin').click();
+  await create(page,'Оля');
+  await link(page,'Все аккаунты').click();
+  await create(page,'Яна');
+  await link(page,'Расписание').click();
+  await button(page,'Выбрать найденные').click();
+  await button(page,'Изменить выбранные · 2').click();
+  await page.getByLabel('Начало',{exact:true}).fill('23:30');
+  await page.getByLabel('Окончание',{exact:true}).fill('02:00');
+  await page.getByLabel('Прогрев, минут').fill('15');
+  await expect(page.getByRole('dialog')).toContainText('135 мин');
+  await button(page,'Сохранить').click();
+  await expect(button(page,'23:30 – 02:00 +1')).toHaveCount(2);
+  await expect(page.locator('main .ad-preview')).toContainText('23:45 – 23:55');
+  await link(page,'Каналы и ИИ').click();
+  await page.getByLabel('Теги',{exact:true}).fill('Город, #мода');
+  await button(page,'Добавить').click();
+  await button(page,'Найти каналы для всех').click();
+  await button(page,'Добавить всем · 2').click();
+  await expect(page.getByRole('dialog')).toBeHidden();
+  await page.locator('.ad-row').first().click();
+  await expect(page.locator('#ad-content')).toContainText('Подписки · 2');
+  await page.getByLabel('Канал',{exact:true}).fill('https://t.me/News');
+  await button(page,'Добавить').click();
+  await expect(page.getByText('@news')).toBeVisible();
+  await page.getByRole('switch').click();
+  await expect(page.getByText('Настройка сохранена')).toBeVisible();
+  await page.getByLabel('Что писать под постами').fill('Только про моду');
+  await button(page,'Сохранить инструкцию').click();
+  await expect(page.getByText('Инструкция сохранена')).toBeVisible();
+  await page.reload();
+  await expect(page.getByRole('switch')).toBeChecked();
+  await expect(page.getByLabel('Что писать под постами')).toHaveValue('Только про моду');
+  await link(page,'Профиль').click();
+  await button(page,'Удалить аккаунт').click();
+  await button(page,'Удалить из Muse Admin').click();
+  await expect(page.locator('.ad-card')).toHaveCount(1);
+  await expect(page.locator('.ad-card')).toContainText('Яна');
+});
+
+test('Admin rejects stale edits, cross-origin submissions and invalid schedules atomically', async ({page,baseURL}) => {
+  const request = page.request;
+  const get = async () => (await request.get('/api/admin')).json();
+  const post = (revision,action,payload,origin=baseURL) => request.post('/api/admin',
+    {headers:{Origin:origin},data:{revision,action,payload}});
+  const {revision} = await get();
+  expect((await post(revision,'create',{first:'Ann'},'https://example.org')).status()).toBe(403);
+  const created = await (await post(revision,'create',{first:'Ann'})).json();
+  expect((await post(revision,'create',{first:'Ann 2'})).status()).toBe(409);
+  expect((await post(created.revision,'schedule',{accounts:[created.selected],
+    schedule:{start:'09:00',end:'09:10',warm:10}})).status()).toBe(422);
+  expect((await get()).revision).toBe(created.revision);
+  expect((await post(created.revision,'create',{first:' ann '})).status()).toBe(409);
+});
+
+test('phone switches modes, edits a story and returns to the archive without overflow', async ({page}) => {
+  await page.setViewportSize({width:320,height:680});
+  await link(page,'Muse Admin').click();
+  await expect(button(page,'Создать локальный профиль')).toBeVisible();
+  await create(page,'Аня');
+  await link(page,'Сторис').click();
+  await page.locator('#ad-story-file').setInputFiles(pixel);
+  await page.getByLabel('Подпись').fill('Утро');
+  await expect(page.locator('.ad-story span')).toHaveText('Утро');
+  for (const section of ['Расписание','Медиа','Диалоги','Аккаунты']) {
+    await page.locator('.ad-nav').getByRole('link',{name:section}).click();
+    await expect(page.locator('h1')).toContainText(section);
+    expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
+  }
+  await link(page,'Вернуться в Muse Archive').click();
+  await expect(page.locator('#project')).toBeVisible();
+});

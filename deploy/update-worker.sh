@@ -77,7 +77,7 @@ release_git -C "$checkout" fetch --quiet --no-tags --depth=1 "$repo" "$commit"
 [[ $(release_git -C "$checkout" rev-parse --verify 'FETCH_HEAD^{commit}') == "$commit" ]] ||
   fail "The downloaded Git commit does not match GitHub main."
 release_git -C "$checkout" checkout --quiet --detach "$commit"
-for file in install.sh deploy/ubuntu.sh deploy/update-worker.sh deploy/muse-archive-update.path deploy/muse-archive-update.service; do
+for file in install.sh server.py admin.py deploy/files.sh deploy/ubuntu.sh deploy/update-worker.sh deploy/muse-archive.service deploy/muse-archive-update.path deploy/muse-archive-update.service; do
   [[ -f $checkout/$file && ! -L $checkout/$file ]] || fail "GitHub main is missing $file."
 done
 MUSE_RELEASE_COMMIT="$commit" bash "$checkout/install.sh"

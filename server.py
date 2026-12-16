@@ -1,0 +1,489 @@
+"""Muse Archive and Muse Admin run together on one authenticated loopback listener."""
+
+import argparse
+import asyncio
+import hashlib
+import json
+import logging
+import os
+import re
+import sqlite3
+import tempfile
+from contextlib import closing, suppress
+from pathlib import Path
+
+from aiohttp import web
+from dotenv import load_dotenv
+from yarl import URL
+
+import accounts
+import admin
+import archive
+import board
+import metadata
+from common import MIB, ROOT, Problem, require, timestamp, uid
+from updates import Updates
+
+PUBLIC = {
+    "index.html",
+    "style.css",
+    "app.js",
+    "admin.js",
+    "admin.css",
+    "social.js",
+    "guideline.js",
+    "markdown-it.js",
+    "markdown-it-LICENSE.txt",
+    "inter.woff2",
+    "Inter-LICENSE.txt",
+}
+TYPES = {
+    ".js": "text/javascript",
+    ".css": "text/css",
+    ".html": "text/html",
+    ".woff2": "font/woff2",
+    ".txt": "text/plain",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".webp": "image/webp",
+    ".png": "image/png",
+    ".mp4": "video/mp4",
+}
+LIMITS = {
+    "/api/tasks": 65536,
+    "/api/guideline": MIB,
+    "/api/admin": 7 * MIB,
+    "/api/favorites": 1024,
+    "/api/model": 512 * 1024,
+    "/api/models": 512 * 1024,
+    "/api/models/trash": 4096,
+    "/api/models/restore": 4096,
+}
+
+
+def normalize_origin(raw):
+    if not raw:
+        return ""
+    origin = URL(raw)
+    require(
+        origin.scheme == "https"
+        and origin.host
+        and not origin.user
+        and not origin.password
+        and origin.path == "/"
+        and not origin.query_string
+        and not origin.fragment,
+        "MUSE_PUBLIC_ORIGIN должен быть HTTPS-адресом сайта без пути.",
+    )
+    if origin.port == 443:
+        origin = origin.with_port(None)
+    return str(origin.origin()).rstrip("/")
+
+
+async def chunks(request, limit):
+    require(request.content_length is None or request.content_length <= limit, "Превышен размер запроса.", 413)
+    size = 0
+    async with asyncio.timeout(120):
+        async for part in request.content.iter_chunked(128 * 1024):
+            size += len(part)
+            require(size <= limit, "Превышен размер запроса.", 413)
+            yield part
+
+
+async def receive(request, file):
+    with file.open("xb") as stream:
+        async for part in chunks(request, 64 * MIB):
+            stream.write(part)
+
+
+async def body(request, limit):
+    buf = bytearray()
+    async for part in chunks(request, limit):
+        buf.extend(part)
+    try:
+        data = json.loads(buf.decode("utf-8"), parse_constant=lambda _: None)
+    except (ValueError, RecursionError):
+        raise Problem(400, "Не удалось прочитать данные.") from None
+    require(isinstance(data, dict))
+    return data
+
+
+def video_range(header, size):
+    if not header.lower().startswith("bytes=") or "," in header:
+        return None
+    match = re.fullmatch(r"bytes=([0-9]{0,20})-([0-9]{0,20})", header, re.IGNORECASE)
+    if match and (match[1] or match[2]) and size:
+        start = int(match[1]) if match[1] else max(0, size - int(match[2]))
+        end = min(size - 1, int(match[2])) if match[1] and match[2] else size - 1
+        if start <= end:
+            return start, end
+    return False
+
+
+async def serve_file(request, file):
+    require(file.is_file(), "Материал не найден.", 404)
+    mime = TYPES[file.suffix.lower()]
+    if mime != "video/mp4":
+        return web.FileResponse(file, headers={"Content-Type": mime})
+    with file.open("rb") as stream:
+        stat = os.fstat(stream.fileno())
+        size = stat.st_size
+        etag = f'"{stat.st_ino:x}-{size:x}-{stat.st_mtime_ns:x}"'
+        headers = {"Accept-Ranges": "bytes", "Cross-Origin-Resource-Policy": "same-origin", "ETag": etag}
+        span = None
+        if request.method == "GET" and request.headers.get("If-Range", etag) == etag:
+            span = video_range(request.headers.get("Range", ""), size)
+        if span is False:
+            headers["Content-Range"] = f"bytes */{size}"
+            return web.Response(status=416, headers=headers)
+        start, end = span or (0, size - 1)
+        if span:
+            headers["Content-Range"] = f"bytes {start}-{end}/{size}"
+        response = web.StreamResponse(status=206 if span else 200, headers=headers)
+        response.content_type = mime
+        response.content_length = remaining = end - start + 1
+        await response.prepare(request)
+        if request.method == "GET":
+            stream.seek(start)
+            while remaining:
+                part = stream.read(min(remaining, 128 * 1024))
+                if not part:
+                    break
+                await response.write(part)
+                remaining -= len(part)
+        return response
+
+
+class Events:
+    def __init__(self):
+        self.instance = uid()
+        self.revision = 0
+        self.listeners = set()
+
+    def changed(self):
+        self.revision += 1
+        for event in self.listeners:
+            event.set()
+
+    async def stream(self, request, check):
+        response = web.StreamResponse(
+            headers={
+                "Content-Type": "text/event-stream; charset=utf-8",
+                "Cache-Control": "no-store, no-transform",
+                "X-Accel-Buffering": "no",
+            }
+        )
+        await response.prepare(request)
+        event = asyncio.Event()
+        self.listeners.add(event)
+        sent = self.revision - 1
+        try:
+            while request.transport and not request.transport.is_closing():
+                check()
+                event.clear()
+                if sent == self.revision:
+                    await response.write(b": keepalive\n\n")
+                while sent < self.revision:
+                    sent += 1
+                    await response.write(f"data: {self.instance}:{sent}\n\n".encode())
+                with suppress(TimeoutError):
+                    await asyncio.wait_for(event.wait(), timeout=15)
+        except (ConnectionError, Problem):
+            pass
+        finally:
+            self.listeners.discard(event)
+        return response
+
+
+class Muse:
+    def __init__(self, path, vault, origin):
+        self.origin = origin
+        self.vault = archive.Vault(vault)
+        self.db = accounts.connect(path)
+        board.initialize(self.db)
+        self.auth = accounts.Auth(self.db, bool(origin))
+        self.admin_dir = path.with_name(path.name + ".admin")
+        self.stores = {}
+        self.events = Events()
+        self.media = metadata.Metadata()
+        self.updates = Updates(os.getenv("MUSE_UPDATE_DIR"), os.getenv("MUSE_AUTO_UPDATE") == "1")
+
+    def store(self, login):
+        if login not in self.stores:
+            key = hashlib.sha256(login.encode()).hexdigest()
+            self.stores[login] = admin.Store(self.admin_dir / (key + ".sqlite"))
+        return self.stores[login]
+
+    async def handle(self, request):
+        try:
+            return await self.dispatch(request)
+        except Problem as error:
+            response = web.json_response({"error": str(error)}, status=error.status, headers=error.headers)
+        except (UnicodeError, RecursionError, OverflowError):
+            response = web.json_response({"error": "Проверьте данные запроса."}, status=400)
+        except TimeoutError:
+            response = web.json_response({"error": "Истекло время загрузки."}, status=408)
+        except (ConnectionError, web.HTTPException):
+            raise
+        except Exception:
+            logging.getLogger(__name__).exception("Muse Archive request failed")
+            response = web.json_response({"error": "Не удалось прочитать или сохранить архив."}, status=500)
+        if not request.content.at_eof():
+            response.force_close()
+        return response
+
+    async def dispatch(self, req):
+        host = req.headers.get("Host", "")
+        valid = (
+            self.origin == "https://" + host
+            if self.origin
+            else re.fullmatch(r"(?:localhost|127\.0\.0\.1)(?::\d{1,5})?", host, re.IGNORECASE)
+        )
+        require(valid, "Недопустимый адрес сайта.", 403)
+        origin = self.origin or "http://" + host
+        route = req.path
+        method = req.method
+        model = req.query.get("model", "default")
+        private = route.startswith("/image/") or (
+            route.startswith("/api/") and not route.startswith("/api/auth/")
+        )
+        login = self.auth.session(req) if private else None
+
+        def check():
+            require(self.auth.session(req) == login, "Войдите в архив.", 401)
+
+        if method != "GET" or route in ("/api/events", "/api/update") or route.startswith("/api/admin"):
+            require(req.headers.get("Origin", origin) == origin, "Запрос отклонён.", 403)
+        if route == "/api/update":
+            require(not req.query_string, "Запрос отклонён.", 403)
+            if method == "GET":
+                return web.json_response(self.updates.state())
+            if method != "POST":
+                raise Problem(405, "Метод запроса не поддерживается.", Allow="GET, POST")
+            require(
+                req.headers.get("Origin") == origin and req.content_type == "application/json",
+                "Запрос отклонён.",
+                403,
+            )
+            data = await body(req, 256)
+            require(data.keys() == {"confirm"} and data["confirm"] is True, "Подтвердите обновление архива.")
+            check()
+            return web.json_response(self.updates.queue(), status=202)
+        if method == "GET" or method == "HEAD" and route.startswith("/image/"):
+            return await self.get(req, login, model, check)
+        require(method == "POST", "Запрос отклонён.", 403)
+        video = route == "/api/videos"
+        meta = re.fullmatch("/api/metadata/(info|preview|apply|restore)", route)
+        item = route == "/api/items" or route.startswith("/api/items/")
+        if video:
+            require(req.content_type == "video/mp4", "Выберите файл MP4.", 415)
+        else:
+            content_type = "application/octet-stream" if meta and meta[1] == "preview" else "application/json"
+            require(req.content_type == content_type, "Запрос отклонён.", 403)
+        if route in ("/api/auth/login", "/api/auth/logout"):
+            response = web.json_response({"ok": True})
+            if route.endswith("/login"):
+                await self.auth.login(await body(req, 8192), response)
+            else:
+                self.auth.logout(req, response)
+            return response
+        require(route in LIMITS or video or meta or item, "Материал не найден.", 404)
+        if route == "/api/admin":
+            require(req.headers.get("Origin") == origin, "Запрос отклонён.", 403)
+        if self.updates.busy(self.updates.state()):
+            raise Problem(
+                503, "Архив обновляется. Повторите сохранение через несколько секунд.", **{"Retry-After": "5"}
+            )
+        upload = bool(item or video or meta)
+        if upload and self.updates.uploading:
+            raise Problem(503, "Архив обрабатывает другую загрузку. Попробуйте позже.", **{"Retry-After": "5"})
+        if upload:
+            self.updates.uploading = True
+        self.updates.writes += 1
+        try:
+            return await self.post(req, login, model, check, meta, video)
+        finally:
+            if upload:
+                self.updates.uploading = False
+            self.updates.writes -= 1
+
+    async def get(self, req, login, model, check):
+        route = req.path
+        if route == "/api/events":
+            return await self.events.stream(req, check)
+        if route == "/api/admin":
+            return web.json_response(admin.run(self.store(login), {"action": "state"}))
+        photo = re.fullmatch(r"/api/admin/photo/([0-9]{1,15})", route)
+        if photo:
+            mime, raw = self.store(login).photo(int(photo[1]))
+            return web.Response(
+                body=raw, content_type=mime, headers={"Cross-Origin-Resource-Policy": "same-origin"}
+            )
+        if route in ("/api/models", "/api/models/trash"):
+            return web.json_response(self.vault.catalog(route.endswith("/trash")))
+        if route == "/api/tasks":
+            return web.json_response(board.tasks(self.db, login))
+        if route == "/api/guideline":
+            self.vault.record(model)
+            return web.json_response(board.guideline(self.db, model))
+        if route == "/api/vault":
+            base, profile = self.vault.record(model)
+            return web.json_response(
+                {
+                    "model": profile,
+                    "items": [e.item for e in archive.entries(base)],
+                    "favorites": self.auth.favorites(login, model),
+                }
+            )
+        if route.startswith("/image/"):
+            base, _ = self.vault.record(model)
+            ident, _, name = route[7:].partition("/")
+            entry = archive.find(base, ident)
+            return await serve_file(req, entry.media(name or entry.item.get("file")))
+        name = "index.html" if route == "/" else route[1:]
+        require(name in PUBLIC, "Материал не найден.", 404)
+        return await serve_file(req, ROOT / "public" / name)
+
+    async def post(self, req, login, model, check, meta, video):
+        route = req.path
+        if meta or video:
+            base, _ = self.vault.record(model)
+
+            async def upload(file):
+                await receive(req, file)
+                check()
+
+            if video:
+                result = await archive.save_video(base, req.query, upload)
+                self.events.changed()
+                return web.json_response(result, status=200 if "item" in req.query else 201)
+            entry = archive.find(base, req.query.get("item"))
+            target = entry.media(req.query.get("file"))
+            if meta[1] == "preview":
+                with tempfile.TemporaryDirectory(prefix="muse-sample-") as directory:
+                    sample = Path(directory) / "sample"
+                    await upload(sample)
+                    result = await self.media.transfer("preview", target, login, {}, check, sample)
+            else:
+                data = await body(req, 4096)
+                check()
+                result = await self.media.transfer(meta[1], target, login, data, check)
+            if result.get("ok"):
+                entry.item["updated"] = timestamp()
+                archive.write(entry.folder / "item.json", entry.item)
+                self.events.changed()
+            return web.json_response(result)
+
+        data = await body(req, LIMITS.get(route, 65 * MIB))
+        check()
+        created, changed = False, True
+        if route == "/api/admin":
+            require(data.get("action") not in ("state", "photo"), "Неизвестное действие.")
+            try:
+                result = admin.run(self.store(login), data)
+            except sqlite3.IntegrityError:
+                raise Problem(409, "Имя или @username уже заняты.") from None
+            except ValueError:
+                raise Problem(422, "Проверьте данные профиля.") from None
+            return web.json_response(result)
+        if route == "/api/tasks":
+            result = board.save_task(self.db, login, data)
+            created = data["action"] == "create"
+        elif route == "/api/guideline":
+            self.vault.record(model)
+            result = board.save_guideline(self.db, model, data)
+        elif route in ("/api/models/trash", "/api/models/restore"):
+            require(self.updates.writes == 1, "Идёт сохранение. Попробуйте позже.", 409)
+            result = self.vault.trash(data, route.endswith("/restore"))
+        elif route in ("/api/model", "/api/models"):
+            created = route == "/api/models"
+            result = self.vault.model(data, None if created else model)
+        elif route == "/api/favorites":
+            ident, enabled = data.get("id"), data.get("enabled")
+            require(isinstance(ident, str) and type(enabled) is bool)
+            archive.find(self.vault.record(model)[0], ident)
+            changed = self.auth.favorite(login, model, ident, enabled)
+            result = {"id": ident, "enabled": enabled}
+        else:
+            created = route == "/api/items"
+            ident = None if created else route.removeprefix("/api/items/")
+            result = archive.save_item(self.vault.record(model)[0], data, ident)
+        if changed:
+            self.events.changed()
+        return web.json_response(result, status=201 if created else 200)
+
+
+async def headers(request, response):
+    response.headers.setdefault("Cache-Control", "no-store")
+    response.headers["X-Content-Type-Options"] = "nosniff"
+
+
+async def serve(database):
+    vault = Path(os.getenv("MODEL_VAULT_DIR") or ROOT / "vault").resolve()
+    muse = Muse(database, vault, normalize_origin(os.getenv("MUSE_PUBLIC_ORIGIN")))
+    app = web.Application(client_max_size=65 * MIB, handler_args={"auto_decompress": False})
+    app.on_response_prepare.append(headers)
+    app.router.add_route("*", "/{path:.*}", muse.handle)
+    runner = web.AppRunner(app, access_log=None, shutdown_timeout=2)
+    await runner.setup()
+    site = web.TCPSite(runner, "127.0.0.1", int(os.getenv("PORT") or "4173"))
+    await site.start()
+    print(f"Muse Archive — http://127.0.0.1:{runner.addresses[0][1]}", flush=True)
+    job = asyncio.create_task(muse.updates.poll()) if muse.updates.info else None
+    try:
+        await asyncio.Event().wait()
+    finally:
+        if job:
+            job.cancel()
+        await runner.cleanup()
+        muse.db.close()
+
+
+def check_installation():
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        with closing(accounts.connect(root / "accounts.sqlite")) as db:
+            board.initialize(db)
+            require(board.guideline(db, "default")["master"], "Ошибка проверки гайдлайна.")
+        store = admin.Store(root / "admin.sqlite")
+        revision = admin.run(store, {"action": "state"})["revision"]
+        store.write("create", {"first": "test"}, revision)
+        archive.Vault(root / "vault")
+        accounts.password_hash("test", "test")
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--env-file", type=Path)
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--init-accounts", action="store_true")
+    modes.add_argument("--verify-db", type=Path)
+    modes.add_argument("--check", action="store_true")
+    modes.add_argument("--normalize-origin")
+    args = parser.parse_args()
+    if args.env_file:
+        require(args.env_file.is_file(), "Файл настроек не найден.")
+        load_dotenv(args.env_file, interpolate=False)
+    metadata.TOOL = [os.getenv("MUSE_EXIFTOOL") or "exiftool"]
+    path = Path(os.getenv("MUSE_DB_PATH") or ".muse-data/accounts.sqlite").resolve()
+    if args.init_accounts:
+        accounts.provision(path)
+        print("Два аккаунта готовы к входу.")
+    elif args.verify_db:
+        accounts.verify(args.verify_db)
+    elif args.check:
+        check_installation()
+    elif args.normalize_origin is not None:
+        print(normalize_origin(args.normalize_origin))
+    else:
+        asyncio.run(serve(path))
+
+
+if __name__ == "__main__":
+    os.umask(0o077)
+    try:
+        main()
+    except Problem as error:
+        raise SystemExit(str(error)) from None
+    except KeyboardInterrupt:
+        pass

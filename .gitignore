@@ -2,6 +2,9 @@
 /seed-assets/
 /.muse-data/
 /node_modules/
+/.venv/
+__pycache__/
+*.py[cod]
 /test-results/
 /playwright-report/
 /.playwright-mcp/

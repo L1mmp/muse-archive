@@ -1,4 +1,5 @@
 import { mountGuideline } from './guideline.js';
+import { createAdmin } from './admin.js';
 import MarkdownIt from './markdown-it.js';
 import { networks, profileUrl } from './social.js';
 const $ = s => document.querySelector(s);
@@ -75,6 +76,8 @@ let authGeneration=0, loadQueue=Promise.resolve(), catalogueRequest=0;
 let events, serverRevision, pollTimer, refreshRequested=false, refreshing=false, refreshFailed=false;
 let reloadPending=false, saving=0, refreshAfterVideo=false;
 const route = () => location.hash.slice(1) || 'overview';
+const inAdmin = () => route().split('/')[0] === 'admin';
+let admin, archiveHash = '#overview';
 const modelId = new URLSearchParams(location.search).get('model') ?? 'default';
 function modelUrl(path, id=modelId) {
   const url = new URL(path, location.origin);
@@ -117,7 +120,7 @@ function load(live=false){
       }
       const active=await api('/api/models');
       if(generation!==authGeneration) return;
-      const destination=['models','trash','tasks'].includes(route())?route():'overview';
+      const destination=inAdmin() || ['models','trash','tasks'].includes(route())?route():'overview';
       if(active.length) {
         location.replace(modelUrl('/#'+destination,active[0].id));
         return;
@@ -197,6 +200,11 @@ function connectEvents(){
 }
 function showLogin(){
   authGeneration++;
+  admin?.dispose();
+  admin=undefined;
+  archiveHash='#overview';
+  document.body.classList.remove('in-admin');
+  $('.brand').lastChild.textContent='Muse Archive';
   taskList=[];
   taskFilter='all';
   taskRequest++;
@@ -272,9 +280,17 @@ $('#sections').addEventListener('click',event=>{
 });
 
 function navigation() {
+  const activeAdmin=inAdmin();
+  if(!activeAdmin) archiveHash=location.hash || '#overview';
+  document.body.classList.toggle('in-admin',activeAdmin);
+  $('.brand').lastChild.textContent=activeAdmin?'Muse Admin':'Muse Archive';
+  $('.brand').setAttribute('aria-label',activeAdmin?'Muse Admin — аккаунты':'Muse Archive — обзор');
+  $('#mode-switch').href=activeAdmin?archiveHash:'#admin';
+  $('#mode-switch span').textContent=activeAdmin?'Архив':'Admin';
+  $('#mode-switch').setAttribute('aria-label',activeAdmin?'Вернуться в Muse Archive':'Muse Admin');
   $('#find').hidden=$('#sections').hidden=$('#tabs > a[href="#overview"]').hidden=emptyArchive;
   if(emptyArchive) $('#sections').open=false;
-  $('.brand').href=emptyArchive?'#models':'#overview';
+  $('.brand').href=activeAdmin?'#admin':emptyArchive?'#models':'#overview';
   const section = route().split('/')[0];
   const active = ['folder','item'].includes(section) ? 'library' : section;
   for(const link of document.querySelectorAll('#tabs a, #project')) {
@@ -883,8 +899,16 @@ function detail(i){
 }
 function render(live=false){
  resize?.disconnect();
- if(emptyArchive && !['models','trash','tasks'].includes(route())) history.replaceState(null,'','/#models');
+ if(emptyArchive && !inAdmin() && !['models','trash','tasks'].includes(route())) history.replaceState(null,'','/#models');
  navigation();
+ if(inAdmin()) {
+   if(live && $('#admin')) return;
+   $('#main').innerHTML='<div id="admin"></div>';
+   admin ??= createAdmin({ api, h, ico, panel, notice, dialog:$('#dialog') });
+   admin.mount($('#admin'), route().split('/').slice(1));
+   syncVideoPreviews();
+   return;
+ }
  const r=route(), id=r.split('/')[1], i=items.find(n=>n.id===id);
  const video=live && r.startsWith('item/') && $('#item-video');
  const sameVideo=video && video.dataset.item===id && i?.kind==='video' && video.dataset.file===i.file;
@@ -1417,7 +1441,7 @@ function editItem(i){
 const shortcut = /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘ K' : 'Ctrl K';
 $('#find').innerHTML=ico('search',15)+'<span>Поиск</span><kbd>'+shortcut+'</kbd>';
 window.addEventListener('keydown',event=>{
-  if(!emptyArchive && !$('.masthead').hidden && (event.metaKey||event.ctrlKey)&&(event.code==='KeyK'||event.key.toLowerCase()==='k')){
+  if(!inAdmin() && !emptyArchive && !$('.masthead').hidden && (event.metaKey||event.ctrlKey)&&(event.code==='KeyK'||event.key.toLowerCase()==='k')){
     event.preventDefault();
     if(!dialog.open)search();
     else $('#query')?.focus();

@@ -4,8 +4,9 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "start": "node server.js",
-    "init-accounts": "node init-accounts.js",
+    "start": "python server.py",
+    "init-accounts": "python server.py --init-accounts",
+    "test": "node --test test/*.test.js",
     "test:ui": "playwright test"
   },
   "engines": {

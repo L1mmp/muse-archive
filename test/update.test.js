@@ -1,3 +1,4 @@
+import { python, serverArgs } from '../test/python.js';
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';
@@ -15,7 +16,7 @@ const originalVersion = 'a'.repeat(40);
 const deployedVersion = 'b'.repeat(40);
 
 async function startArchive(directory, env) {
-  const child = spawn(process.execPath, ['server.js'], { cwd: directory, env });
+  const child = spawn(python, serverArgs, { cwd: directory, env });
   const closed = once(child, 'close');
   let errors = '';
   child.stderr.setEncoding('utf8').on('data', chunk => { errors += chunk; });
@@ -68,9 +69,9 @@ test('both archive accounts can queue a fixed update and monitor it across resta
     await rm(directory, { recursive: true, force: true });
   });
   await mkdir(path.join(directory, 'public'), { recursive: true });
-  await Promise.all(['public/social.js', 'server.js', 'auth.js', 'metadata.js', 'auto-update.js', 'tasks.js', 'guideline.js', 'Instagram-launch-checklist.md', 'package.json'].map(file => copyFile(path.join(root, file), path.join(directory, file))));
+  await Promise.all(['server.py', 'admin.py', 'accounts.py', 'archive.py', 'common.py', 'board.py', 'metadata.py', 'updates.py', 'Instagram-launch-checklist.md'].map(file => copyFile(path.join(root, file), path.join(directory, file))));
   await writeFile(versionFile, originalVersion + '\n');
-  execFileSync(process.execPath, ['init-accounts.js'], { cwd: root, env, stdio: 'pipe' });
+  execFileSync(python, [...serverArgs, '--init-accounts'], { cwd: root, env, stdio: 'pipe' });
   archive = await startArchive(directory, env);
   const owner = await login(archive.base, 'owner');
   const collaborator = await login(archive.base, 'collaborator');

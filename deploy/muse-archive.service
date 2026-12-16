@@ -9,7 +9,8 @@ WorkingDirectory=/opt/muse-archive
 Environment=MUSE_UPDATE_DIR=/var/lib/muse-archive-update
 Environment=MUSE_AUTO_UPDATE=1
 EnvironmentFile=/etc/muse-archive.env
-ExecStart=/opt/muse-archive/bin/node --max-old-space-size=256 /opt/muse-archive/server.js
+ExecStartPre=/usr/bin/python3 -s -B -X utf8 /opt/muse-archive/server.py --check
+ExecStart=/usr/bin/python3 -s -B -X utf8 /opt/muse-archive/server.py
 Restart=on-failure
 RestartSec=5
 StateDirectory=muse-archive

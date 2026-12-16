@@ -18,13 +18,12 @@ unit=muse-archive.service
 unit_path=/etc/systemd/system/$unit
 update_path=muse-archive-update.path
 [[ $src != "$app" ]] || fail "Keep the source checkout outside $app, for example in ~/muse-source."
-[[ -z ${NODE_VERSION:-} || $NODE_VERSION =~ ^24\.[0-9]+\.[0-9]+$ ]] || fail "Expected NODE_VERSION=24.x.y."
 [[ -z $release_commit || $release_commit =~ ^[0-9a-f]{40}$ ]] || fail "Invalid Muse Archive release commit."
 
 umask 077
 exec 9>/run/lock/muse-archive-install.lock
 flock -n 9 || fail "Another Muse Archive installation is running."
-if [[ ! -f $settings && ( -e $app/server.js || -e $unit_path || -L $unit_path ) ]]; then
+if [[ ! -f $settings && ( -e $app/server.py || -e $app/server.js || -e $unit_path || -L $unit_path ) ]]; then
   fail "The existing installation is missing $settings. Restore its settings before upgrading."
 fi
 stage=$(mktemp -d /opt/.muse-archive.deploy.XXXXXX)
@@ -79,7 +78,7 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 chmod 0711 "$stage"
-install -d -m 0755 "$stage/app" "$stage/app/bin" "$stage/app/public"
+install -d -m 0755 "$stage/app" "$stage/app/public"
 install -d -m 0700 "$stage/backup"
 
 ensure_packages() {
@@ -95,44 +94,8 @@ ensure_packages() {
   fi
 }
 
-node="$app/bin/node"
-installed_node_version=
-if [[ -x $node ]]; then
-  installed_node_version=$("$node" --version 2>/dev/null) || installed_node_version=
-fi
-app_files=(auth.js init-accounts.js package.json server.js metadata.js auto-update.js tasks.js guideline.js Instagram-launch-checklist.md
-  public/index.html public/app.js public/guideline.js public/markdown-it.js public/markdown-it-LICENSE.txt public/social.js public/style.css public/inter.woff2 public/Inter-LICENSE.txt)
-if [[ $installed_node_version =~ ^v24\.[0-9]+\.[0-9]+$ &&
-  ( -z ${NODE_VERSION:-} || $installed_node_version == v"$NODE_VERSION" ) ]]; then
-  ensure_packages curl iproute2 ca-certificates git libimage-exiftool-perl
-else
-  ensure_packages curl iproute2 ca-certificates git gpg xz-utils libimage-exiftool-perl
-  case $(dpkg --print-architecture) in
-    amd64) arch=x64 ;;
-    arm64) arch=arm64 ;;
-    *) fail "Supported VPS architectures: amd64, arm64." ;;
-  esac
-  install -d -m 0700 "$stage/download"
-  cd "$stage/download"
-  dist=https://nodejs.org/dist/latest-v24.x
-  [[ -z ${NODE_VERSION:-} ]] || dist=https://nodejs.org/dist/v$NODE_VERSION
-  fetch() { curl --fail --silent --show-error --location --retry 3 --proto '=https' --proto-redir '=https' "$1" -o "$2"; }
-  fetch "$dist/SHASUMS256.txt" SHASUMS256.txt
-  fetch "$dist/SHASUMS256.txt.sig" SHASUMS256.txt.sig
-  git clone --quiet --depth 1 https://github.com/nodejs/release-keys.git keys
-  GNUPGHOME="$PWD/keys/gpg" gpg --batch --verify SHASUMS256.txt.sig SHASUMS256.txt
-  entry=$(grep -E "  node-v24\.[0-9]+\.[0-9]+-linux-$arch\.tar\.xz$" SHASUMS256.txt)
-  archive=${entry##* }
-  version=${archive%-linux-*}
-  [[ -z ${NODE_VERSION:-} || $version == node-v"$NODE_VERSION" ]] || fail "Version mismatch."
-  fetch "https://nodejs.org/dist/${version#node-}/$archive" "$archive"
-  echo "$entry" | sha256sum --check -
-  tar xJf "$archive" "${archive%.tar.xz}/bin/node"
-  node="$stage/app/bin/node"
-  install -m 0755 "${archive%.tar.xz}/bin/node" "$node"
-  app_files+=(bin/node)
-  cd /
-fi
+source "$src/deploy/files.sh"
+ensure_packages curl iproute2 ca-certificates git libimage-exiftool-perl python3 python3-aiohttp python3-dotenv python3-yarl
 
 id muse-archive >/dev/null 2>&1 || useradd --system --user-group --home-dir "$state" --shell /usr/sbin/nologin muse-archive
 install -d -o muse-archive -g muse-archive -m 0700 "$state"
@@ -163,14 +126,15 @@ fi
 port=${requested_port:-$previous_port}
 origin=${requested_origin:-$previous_origin}
 [[ $port =~ ^[1-9][0-9]{0,4}$ ]] && (( port >= 1024 && port <= 65535 )) || fail "Invalid loopback port."
+for file in "${app_files[@]}"; do
+  install -m 0644 "$src/$file" "$stage/app/$file"
+done
+staged_server() {
+  runuser -u muse-archive -- /usr/bin/python3 -s -B -X utf8 "$stage/app/server.py" "$@"
+}
+staged_server --check || fail "Python or SQLite check failed. The installed version has not been replaced."
 normalize_origin() {
-  if [[ -n $1 ]]; then
-    "$node" -e '
-      const url = new URL(process.argv[1]);
-      if (url.protocol !== "https:" || url.href !== url.origin + "/") process.exit(1);
-      console.log(url.origin);
-    ' "$1"
-  fi
+  staged_server --normalize-origin "$1"
 }
 origin=$(normalize_origin "$origin") || fail "Expected an HTTPS origin or an empty value for SSH access."
 previous_origin=$(normalize_origin "$previous_origin")
@@ -184,22 +148,8 @@ if [[ -n $listeners ]]; then
   done <<<"$listeners"
 fi
 
-for file in "${app_files[@]}"; do
-  [[ $file != bin/node ]] || continue
-  install -m 0644 "$src/$file" "$stage/app/$file"
-  if [[ $file == *.js ]]; then "$node" --check "$stage/app/$file"; fi
-done
-
 if [[ -f $settings || -e $db_path || -L $db_path ]]; then
-  runuser -u muse-archive -- "$node" --input-type=module -e '
-    import { DatabaseSync } from "node:sqlite";
-    const db = new DatabaseSync(process.argv[1], { readOnly: true });
-    db.exec("PRAGMA busy_timeout = 5000");
-    const count = db.prepare("SELECT count(*) AS n FROM accounts").get().n;
-    db.prepare("SELECT token_hash, login, expires_at FROM sessions LIMIT 0").get();
-    db.close();
-    process.exitCode = count === 2 ? 0 : 1;
-  ' "$db_path" || fail "Could not verify the two accounts and sessions in $db_path. Check the existing database before upgrading."
+  staged_server --verify-db "$db_path" || fail "Could not verify the two accounts and sessions in $db_path. Check the existing database before upgrading."
 else
   if [[ -z ${MUSE_LOGIN_1:-} || -z ${MUSE_PASSWORD_1:-} || -z ${MUSE_LOGIN_2:-} || -z ${MUSE_PASSWORD_2:-} ]]; then
     for i in 1 2; do
@@ -209,7 +159,7 @@ else
       export "MUSE_LOGIN_$i" "MUSE_PASSWORD_$i"
     done
   fi
-  MUSE_DB_PATH="$db_path" runuser -u muse-archive -- "$node" "$stage/app/init-accounts.js"
+  MUSE_DB_PATH="$db_path" staged_server --init-accounts
 fi
 unset MUSE_PASSWORD_1 MUSE_PASSWORD_2 MUSE_LOGIN_1 MUSE_LOGIN_2
 

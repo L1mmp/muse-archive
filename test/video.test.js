@@ -1,3 +1,4 @@
+import { python, serverArgs } from '../test/python.js';
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';
@@ -12,7 +13,7 @@ import { fileURLToPath } from 'node:url';
 const root = fileURLToPath(new URL('../', import.meta.url));
 
 async function startArchive(env) {
-  const child = spawn(process.execPath, ['server.js'], { cwd: root, env });
+  const child = spawn(python, serverArgs, { cwd: root, env });
   const closed = once(child, 'close');
   let errors = '';
   child.stderr.setEncoding('utf8').on('data', chunk => { errors += chunk; });
@@ -119,7 +120,7 @@ test('authenticated MP4 upload, live changes and streaming survive an archive re
     await archive?.stop();
     await rm(directory, { recursive: true, force: true });
   });
-  execFileSync(process.execPath, ['init-accounts.js'], { cwd: root, env, stdio: 'pipe' });
+  execFileSync(python, [...serverArgs, '--init-accounts'], { cwd: root, env, stdio: 'pipe' });
   archive = await startArchive(env);
   let { base } = archive;
   const first = await login(base, 'first');
@@ -286,7 +287,7 @@ test('shared tasks enforce revisions and persist across restarts', async t => {
     await archive?.stop();
     await rm(directory, { recursive: true, force: true });
   });
-  execFileSync(process.execPath, ['init-accounts.js'], { cwd: root, env, stdio: 'pipe' });
+  execFileSync(python, [...serverArgs, '--init-accounts'], { cwd: root, env, stdio: 'pipe' });
   archive = await startArchive(env);
   const route = '/api/tasks';
   const save = (cookie, body) => post(archive.base, route, body, cookie);
