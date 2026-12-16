@@ -8,9 +8,9 @@ export function createAdmin({ api, h, ico, panel, notice, dialog }) {
   const url = (section, id) => '#admin' + (section === 'accounts' ? '' : '/' + section) + (id ? '/' + id : '');
   const name = p => h(p.name);
   const title = p => p.user ? '@' + h(p.user) : 'Без имени пользователя';
-  const picture = p => p.photo ? `<img class="ad-avatar" alt="" src="${h(p.photo)}">` :
-    `<span class="ad-avatar" aria-hidden="true">${h((p.first[0] + (p.last[0] || '')).toUpperCase())}</span>`;
-  const identity = p => `<div class="ad-person">${picture(p)}<div><strong>${name(p)}</strong><small>${title(p)}</small></div></div>`;
+  const picture = p => p.photo ? `<img class="admin-avatar" alt="" src="${h(p.photo)}">` :
+    `<span class="admin-avatar" aria-hidden="true">${h((p.first[0] + (p.last[0] || '')).toUpperCase())}</span>`;
+  const identity = p => `<div class="admin-person">${picture(p)}<div><strong>${name(p)}</strong><small>${title(p)}</small></div></div>`;
   const request = data => api('/api/admin', data, { useModel:false });
   const $ = selector => root.querySelector(selector);
   const drafts = new Map(), library = [], templates = {};
@@ -51,7 +51,7 @@ export function createAdmin({ api, h, ico, panel, notice, dialog }) {
   async function save(action, payload, id, message, redirect) {
     if (writing || disposed) return;
     const container = root;
-    const form = dialog.open && dialog.querySelector('.ad-form');
+    const form = dialog.open && dialog.querySelector('.admin-form');
     const target = form || container;
     const error = target.querySelector('[role=alert]');
     if (error) error.textContent = '';
@@ -71,11 +71,11 @@ export function createAdmin({ api, h, ico, panel, notice, dialog }) {
       else if (section==='profile' && action==='schedule') {
         drawSchedule(state.accounts.find(p=>p.id===accountId));
       } else {
-        const prompt = $('#ad-ai textarea')?.value;
-        const channel = $('#ad-channel input')?.value;
+        const prompt = $('#admin-ai textarea')?.value;
+        const channel = $('#admin-channel input')?.value;
         render();
-        if (prompt!==undefined) $('#ad-ai textarea').value = prompt;
-        if (channel!==undefined && !payload.add) $('#ad-channel input').value = channel;
+        if (prompt!==undefined) $('#admin-ai textarea').value = prompt;
+        if (channel!==undefined && !payload.add) $('#admin-channel input').value = channel;
       }
     } catch (e) {
       if (!target.isConnected) return;
@@ -100,33 +100,33 @@ export function createAdmin({ api, h, ico, panel, notice, dialog }) {
       return;
     }
     document.title = pageTitle + ' · Muse Admin';
-    root.classList.toggle('ad-compact',state.compact);
-    root.innerHTML = `<nav class="ad-nav" aria-label="Muse Admin">
+    root.classList.toggle('admin-compact',state.compact);
+    root.innerHTML = `<nav class="admin-nav" aria-label="Muse Admin">
       ${links.map(([key,label,icon])=>`<a href="${url(key)}" ${active===key?'aria-current="page"':''}>${ico(icon)}${label}</a>`).join('')}
-      </nav><section class="ad-main">
+      </nav><section class="admin-main">
       ${personal ? `<a class="back" href="#admin"><span aria-hidden="true">← </span>Все аккаунты</a>` : ''}
       <div class="pagehead"><h1>${h(pageTitle)}${section==='accounts'?` <sup>${accounts.length}</sup>`:''}</h1>
-      ${section==='accounts' ? `<div class="ad-line"><button class="primary" id="ad-connect">${ico('link',16)}Подключить Telegram аккаунт</button><button class="secondary" id="ad-add">${ico('plus',16)}Добавить аккаунт</button></div>` :
-        personal ? `<select id="ad-choose" aria-label="Сменить аккаунт">${accounts.map(p=>`<option value="${p.id}" ${p===profile?'selected':''}>${name(p)}</option>`).join('')}</select>` : ''}
+      ${section==='accounts' ? `<div class="admin-line"><button class="primary" id="admin-connect">${ico('link',16)}Подключить Telegram аккаунт</button><button class="secondary" id="admin-add">${ico('plus',16)}Добавить аккаунт</button></div>` :
+        personal ? `<select id="admin-choose" aria-label="Сменить аккаунт">${accounts.map(p=>`<option value="${p.id}" ${p===profile?'selected':''}>${name(p)}</option>`).join('')}</select>` : ''}
       </div>
-      ${personal ? `<nav class="ad-tabs" aria-label="Аккаунт">${[['profile','Профиль'],['channels','Каналы и ИИ'],['stories','Сторис'],['dialogs','Диалоги'],['comments','Комментарии']]
+      ${personal ? `<nav class="admin-tabs" aria-label="Аккаунт">${[['profile','Профиль'],['channels','Каналы и ИИ'],['stories','Сторис'],['dialogs','Диалоги'],['comments','Комментарии']]
         .map(([key,text])=>`<a href="${url(key,profile.id)}" ${key===section?'aria-current="page"':''}>${text}</a>`).join('')}</nav>` : ''}
-      <div class="ad-error" role="alert"></div><div id="ad-content"></div></section>`;
-    if (personal) $('#ad-choose').onchange = e => location.hash = url(section, e.target.value);
-    const body = $('#ad-content');
+      <div class="admin-error" role="alert"></div><div id="admin-content"></div></section>`;
+    if (personal) $('#admin-choose').onchange = e => location.hash = url(section, e.target.value);
+    const body = $('#admin-content');
     if (section === 'accounts') {
-      $('#ad-add').onclick = create;
-      $('#ad-connect').onclick = connectTelegram;
+      $('#admin-add').onclick = create;
+      $('#admin-connect').onclick = connectTelegram;
     }
     if (!accounts.length && ['accounts','channels','schedule'].includes(section)) {
-      body.innerHTML = `<div class="ad-welcome box">
-        <div class="ad-deck" aria-hidden="true">${ico('person',36)}${ico('person',36)}${ico('person',36)}</div>
+      body.innerHTML = `<div class="admin-welcome box">
+        <div class="admin-deck" aria-hidden="true">${ico('person',36)}${ico('person',36)}${ico('person',36)}</div>
         <h2>Первый аккаунт</h2><p>Создайте профиль для каналов, расписания и черновиков сторис. Его увидите только вы.</p>
-        <div class="ad-line"><button class="primary" id="ad-connect-first">${ico('link',16)}Подключить Telegram аккаунт</button>
-        <button class="secondary" id="ad-first">${ico('plus',16)}Создать локальный профиль</button></div>
+        <div class="admin-line"><button class="primary" id="admin-connect-first">${ico('link',16)}Подключить Telegram аккаунт</button>
+        <button class="secondary" id="admin-first">${ico('plus',16)}Создать локальный профиль</button></div>
         <a class="text-action" href="#admin/dialogs">Диалоги Telegram ${ico('right',14)}</a></div>`;
-      $('#ad-first').onclick = create;
-      $('#ad-connect-first').onclick = connectTelegram;
+      $('#admin-first').onclick = create;
+      $('#admin-connect-first').onclick = connectTelegram;
     } else if (section === 'accounts') directory(body);
     else if (section === 'profile') edit(body,profile);
     else if (section === 'channels') channels(body,profile);
@@ -134,11 +134,11 @@ export function createAdmin({ api, h, ico, panel, notice, dialog }) {
     else if (section === 'media') media(body);
     else if (section === 'stories') stories(body,profile);
     else if (section === 'dialogs') telegram(body);
-    else body.innerHTML = '<div class="ad-box box"><h2>Нет комментариев</h2><p>Загрузка и публикация комментариев в Telegram отключены.</p></div>';
+    else body.innerHTML = '<div class="admin-box box"><h2>Нет комментариев</h2><p>Загрузка и публикация комментариев в Telegram отключены.</p></div>';
   }
 
   function popup(heading, fields) {
-    panel(heading, `<form class="ad-form">${fields}<div class="ad-error" role="alert"></div></form>`);
+    panel(heading, `<form class="admin-form">${fields}<div class="admin-error" role="alert"></div></form>`);
     const form = dialog.querySelector('form');
     form.querySelector('input')?.focus();
     return form;
@@ -152,63 +152,63 @@ export function createAdmin({ api, h, ico, panel, notice, dialog }) {
     };
   }
   function directory(body) {
-    body.innerHTML = `<div class="ad-tools">
-      <input id="ad-search" type="search" aria-label="Поиск аккаунтов" placeholder="Имя или @username" value="${h(query)}">
-      <select aria-label="Фильтр ИИ" id="ad-filter"><option value="all">Все аккаунты</option><option value="on">С ИИ</option><option value="off">Без ИИ</option></select>
-      <select aria-label="Сортировка" id="ad-order"><option value="id">По умолчанию</option><option value="name">По имени</option><option value="channels">Больше подписок</option></select>
+    body.innerHTML = `<div class="admin-tools">
+      <input id="admin-search" type="search" aria-label="Поиск аккаунтов" placeholder="Имя или @username" value="${h(query)}">
+      <select aria-label="Фильтр ИИ" id="admin-filter"><option value="all">Все аккаунты</option><option value="on">С ИИ</option><option value="off">Без ИИ</option></select>
+      <select aria-label="Сортировка" id="admin-order"><option value="id">По умолчанию</option><option value="name">По имени</option><option value="channels">Больше подписок</option></select>
       <button class="iconbtn" aria-label="Карточки" data-view="grid">${ico('grid')}</button>
       <button class="iconbtn" aria-label="Список" data-view="list">${ico('checklist')}</button></div>
-      <div class="ad-cards"></div><label class="check"><input id="ad-compact" type="checkbox" ${state.compact?'checked':''}>Компактный вид</label>`;
-    $('#ad-filter').value = scope;
-    $('#ad-order').value = order;
+      <div class="admin-cards"></div><label class="check"><input id="admin-compact" type="checkbox" ${state.compact?'checked':''}>Компактный вид</label>`;
+    $('#admin-filter').value = scope;
+    $('#admin-order').value = order;
     function draw() {
       const accounts = state.accounts.filter(p=>(scope==='all' || p.ai===(scope==='on')) &&
         (p.name+' @'+p.user).toLowerCase().includes(query.trim().toLowerCase()));
       if (order==='name') accounts.sort((a,b)=>a.name.localeCompare(b.name,'ru'));
       if (order==='channels') accounts.sort((a,b)=>b.channels.length-a.channels.length);
-      const cards = $('.ad-cards');
-      cards.classList.toggle('ad-list',view==='list');
+      const cards = $('.admin-cards');
+      cards.classList.toggle('admin-list',view==='list');
       for (const b of root.querySelectorAll('[data-view]')) b.setAttribute('aria-pressed',String(b.dataset.view===view));
-      cards.innerHTML = accounts.map(p=>`<a class="ad-card box" href="${url('profile',p.id)}">
-        ${identity(p)}<div class="ad-stats"><span>Подписки · ${p.channels.length}</span>
-        <span class="${p.ai?'ad-on':''}">ИИ ${p.ai?'включён':'выключен'}</span></div>
+      cards.innerHTML = accounts.map(p=>`<a class="admin-card box" href="${url('profile',p.id)}">
+        ${identity(p)}<div class="admin-stats"><span>Подписки · ${p.channels.length}</span>
+        <span class="${p.ai?'admin-on':''}">ИИ ${p.ai?'включён':'выключен'}</span></div>
         <small>${p.schedule?range(p.schedule):'Без расписания'} ${ico('right',14)}</small></a>`).join('') ||
         '<p class="empty">Ничего не найдено. Измените поиск или фильтр.</p>';
     }
-    $('#ad-search').oninput = e => { query=e.target.value; draw(); };
-    $('#ad-filter').onchange = e => { scope=e.target.value; draw(); };
-    $('#ad-order').onchange = e => { order=e.target.value; draw(); };
-    $('#ad-compact').onchange = e => save('settings',{compact:e.target.checked});
+    $('#admin-search').oninput = e => { query=e.target.value; draw(); };
+    $('#admin-filter').onchange = e => { scope=e.target.value; draw(); };
+    $('#admin-order').onchange = e => { order=e.target.value; draw(); };
+    $('#admin-compact').onchange = e => save('settings',{compact:e.target.checked});
     for (const b of root.querySelectorAll('[data-view]')) b.onclick = () => { view=b.dataset.view; draw(); };
     draw();
   }
 
   function edit(body,p) {
-    body.innerHTML = `<div class="ad-columns"><form class="box ad-box">
-      <div class="ad-line"><div id="ad-photo">${picture(p)}</div><button type="button" class="secondary" id="ad-upload">Загрузить фото</button>
-      <button type="button" class="text-action" id="ad-clear">Убрать</button></div>
-      <input hidden type="file" accept="${formats.photo}" id="ad-file"><small id="ad-meta">${stamp(p.meta)}</small>
-      <div class="ad-fields"><label>Имя<input name="first" required maxlength="32" value="${h(p.first)}"></label>
+    body.innerHTML = `<div class="admin-columns"><form class="box admin-box">
+      <div class="admin-line"><div id="admin-photo">${picture(p)}</div><button type="button" class="secondary" id="admin-upload">Загрузить фото</button>
+      <button type="button" class="text-action" id="admin-clear">Убрать</button></div>
+      <input hidden type="file" accept="${formats.photo}" id="admin-file"><small id="admin-meta">${stamp(p.meta)}</small>
+      <div class="admin-fields"><label>Имя<input name="first" required maxlength="32" value="${h(p.first)}"></label>
       <label>Фамилия<input name="last" maxlength="32" value="${h(p.last)}"></label></div>
       <label>Имя пользователя<input name="user" maxlength="33" placeholder="@username" value="${h(p.user)}"></label>
       <label>О себе<textarea rows="4" name="bio" maxlength="140">${h(p.bio)}</textarea></label>
       <p>Изменения видны только вам в Muse Admin.</p>
-      <div class="ad-line"><button class="primary">Сохранить профиль</button>
-      <button class="text-action ad-danger" type="button" id="ad-remove">Удалить аккаунт</button></div></form>
-      <div class="ad-stack"><div class="box ad-box" id="ad-profile-hours"></div>
-      <a class="box ad-box" href="${url('stories',p.id)}"><h2>Сторис ${ico('arrow',15)}</h2><p>Черновики · ${drafts.get(p.id)?.length||0}</p></a></div></div>`;
+      <div class="admin-line"><button class="primary">Сохранить профиль</button>
+      <button class="text-action admin-danger" type="button" id="admin-remove">Удалить аккаунт</button></div></form>
+      <div class="admin-stack"><div class="box admin-box" id="admin-profile-hours"></div>
+      <a class="box admin-box" href="${url('stories',p.id)}"><h2>Сторис ${ico('arrow',15)}</h2><p>Черновики · ${drafts.get(p.id)?.length||0}</p></a></div></div>`;
     const form = body.querySelector('form');
     const changes = {};
-    $('#ad-upload').onclick = () => $('#ad-file').click();
+    $('#admin-upload').onclick = () => $('#admin-file').click();
     drawSchedule(p);
     function preview(photo) {
       changes.photo = photo;
       changes.meta = photo ? template('photo') : null;
-      $('#ad-photo').innerHTML = picture({...p,photo});
-      $('#ad-meta').innerHTML = stamp(changes.meta);
+      $('#admin-photo').innerHTML = picture({...p,photo});
+      $('#admin-meta').innerHTML = stamp(changes.meta);
     }
-    $('#ad-clear').onclick = () => preview(null);
-    $('#ad-file').onchange = e => {
+    $('#admin-clear').onclick = () => preview(null);
+    $('#admin-file').onchange = e => {
       const file = e.target.files[0];
       if (!file) return;
       if (!formats.photo.split(',').includes(file.type) || file.size>5_000_000) return notice('Выберите JPEG, PNG или WebP до 5 МБ');
@@ -223,7 +223,7 @@ export function createAdmin({ api, h, ico, panel, notice, dialog }) {
       e.preventDefault();
       save('profile',{...Object.fromEntries(new FormData(form)),...changes},p.id,'Профиль сохранён');
     };
-    $('#ad-remove').onclick = () => {
+    $('#admin-remove').onclick = () => {
       const confirm = popup('Удалить аккаунт?', `<p>Профиль «${name(p)}», его расписание и черновики будут удалены из Muse Admin. Восстановить их нельзя.</p>
         <div class="formfoot"><button class="primary">Удалить из Muse Admin</button></div>`);
       confirm.onsubmit = e => { e.preventDefault(); save('delete',{},p.id,'Аккаунт удалён',()=>url('accounts')); };
@@ -231,25 +231,25 @@ export function createAdmin({ api, h, ico, panel, notice, dialog }) {
   }
 
   function drawSchedule(p) {
-    $('#ad-profile-hours').innerHTML = `<h2>Расписание</h2>
+    $('#admin-profile-hours').innerHTML = `<h2>Расписание</h2>
       <p>${p.schedule?range(p.schedule)+' · Москва':'Часы активности не заданы'}</p>
       ${p.schedule?track(p.schedule):''}
-      <button class="secondary" id="ad-hours">${p.schedule?'Изменить часы':'Задать часы'}</button>`;
-    $('#ad-hours').onclick = () => hours([p]);
+      <button class="secondary" id="admin-hours">${p.schedule?'Изменить часы':'Задать часы'}</button>`;
+    $('#admin-hours').onclick = () => hours([p]);
   }
 
   function channels(body,p) {
     if (!p) {
-      body.innerHTML = `<div class="ad-columns"><div class="ad-box box">
+      body.innerHTML = `<div class="admin-columns"><div class="admin-box box">
         <h2>Общие теги</h2><p>Соберите тестовую подборку для всех своих аккаунтов. Подписки в Telegram не изменятся.</p>
-        <div class="ad-line">${state.tags.map((t,i)=>`<button class="secondary" data-tag="${i}" aria-label="Убрать тег ${h(t)}">#${h(t)} ×</button>`).join('')}</div>
-        <form class="ad-line"><input name="add" maxlength="90" required aria-label="Теги" placeholder="Дизайн, город, мода"><button class="secondary">Добавить</button></form>
-        <button id="ad-discover" class="primary" ${state.tags.length?'':'disabled'}>${ico('search',15)}Найти каналы для всех</button></div>
-        <div class="ad-box box"><h2>Настройки аккаунта</h2>
-        ${state.accounts.map(a=>`<a class="ad-row" href="${url('channels',a.id)}">${identity(a)}${ico('right',16)}</a>`).join('')}</div></div>`;
+        <div class="admin-line">${state.tags.map((t,i)=>`<button class="secondary" data-tag="${i}" aria-label="Убрать тег ${h(t)}">#${h(t)} ×</button>`).join('')}</div>
+        <form class="admin-line"><input name="add" maxlength="90" required aria-label="Теги" placeholder="Дизайн, город, мода"><button class="secondary">Добавить</button></form>
+        <button id="admin-discover" class="primary" ${state.tags.length?'':'disabled'}>${ico('search',15)}Найти каналы для всех</button></div>
+        <div class="admin-box box"><h2>Настройки аккаунта</h2>
+        ${state.accounts.map(a=>`<a class="admin-row" href="${url('channels',a.id)}">${identity(a)}${ico('right',16)}</a>`).join('')}</div></div>`;
       $('form').onsubmit = e => { e.preventDefault(); save('tags',{add:e.target.elements.add.value}); };
       for (const b of body.querySelectorAll('[data-tag]')) b.onclick = () => save('tags',{remove:state.tags[b.dataset.tag]});
-      $('#ad-discover').onclick = () => {
+      $('#admin-discover').onclick = () => {
         const form = popup('Тестовая подборка', `<p>Примеры по вашим тегам. Они сохранятся в списках каналов Muse Admin.</p>
           ${state.tags.map(t=>`<label class="check"><input type="checkbox" name="tags" value="${h(t)}" checked>Дайджест · ${h(t)}</label>`).join('')}
           <div class="formfoot"><button class="primary">Добавить всем · ${state.accounts.length}</button></div>`);
@@ -257,22 +257,22 @@ export function createAdmin({ api, h, ico, panel, notice, dialog }) {
       };
       return;
     }
-    body.innerHTML = `<div class="ad-columns"><form class="ad-box box" id="ad-ai"><h2>Комментарии ИИ</h2>
+    body.innerHTML = `<div class="admin-columns"><form class="admin-box box" id="admin-ai"><h2>Комментарии ИИ</h2>
       <label class="check"><input type="checkbox" name="ai" role="switch" ${p.ai?'checked':''}>Комментарии ИИ</label>
       <label>Что писать под постами<textarea name="prompt" rows="6" maxlength="4000">${h(p.prompt)}</textarea></label>
       <p>Инструкция и переключатель сохраняются в Admin. ИИ и автопубликация отключены.</p>
       <button class="primary">Сохранить инструкцию</button></form>
-      <div class="ad-box box"><h2>Подписки · ${p.channels.length}</h2><p>Список каналов для планирования. Telegram не меняется.</p>
-      <form class="ad-line" id="ad-channel"><input name="add" required maxlength="100" aria-label="Канал" placeholder="Ссылка или @имя"><button class="secondary">Добавить</button></form>
-      ${p.channels.map((channel,i)=>`<div class="ad-row"><span>${h(channel)}</span><button class="text-action" data-channel="${i}">Убрать</button></div>`).join('')}
+      <div class="admin-box box"><h2>Подписки · ${p.channels.length}</h2><p>Список каналов для планирования. Telegram не меняется.</p>
+      <form class="admin-line" id="admin-channel"><input name="add" required maxlength="100" aria-label="Канал" placeholder="Ссылка или @имя"><button class="secondary">Добавить</button></form>
+      ${p.channels.map((channel,i)=>`<div class="admin-row"><span>${h(channel)}</span><button class="text-action" data-channel="${i}">Убрать</button></div>`).join('')}
       <a class="text-action" href="#admin/channels">Общие теги ${ico('arrow',15)}</a></div></div>`;
-    const ai = $('#ad-ai');
+    const ai = $('#admin-ai');
     ai.onsubmit = e => {
       e.preventDefault();
       save('profile',{ai:ai.elements.ai.checked, prompt:ai.elements.prompt.value},p.id,'Инструкция сохранена');
     };
     ai.elements.ai.onchange = () => save('profile',{ai:ai.elements.ai.checked},p.id,'Настройка сохранена');
-    $('#ad-channel').onsubmit = e => { e.preventDefault(); save('channel',{add:e.target.elements.add.value},p.id); };
+    $('#admin-channel').onsubmit = e => { e.preventDefault(); save('channel',{add:e.target.elements.add.value},p.id); };
     for (const b of body.querySelectorAll('[data-channel]')) b.onclick = () => save('channel',{remove:p.channels[b.dataset.channel]},p.id);
   }
 
@@ -281,18 +281,18 @@ export function createAdmin({ api, h, ico, panel, notice, dialog }) {
   }
   function track(s) {
     const bars = key => s[key].map(([a,b])=>`<i class="${key}" style="left:${a/14.4}%;width:${(b-a)/14.4}%"></i>`).join('');
-    return `<div class="ad-track" aria-hidden="true">${s?bars('preparation')+bars('active'):''}</div>`;
+    return `<div class="admin-track" aria-hidden="true">${s?bars('preparation')+bars('active'):''}</div>`;
   }
   function hours(accounts) {
     const s = accounts[0].schedule || {start:'09:00',end:'18:00',warm:0};
     const form = popup(accounts.length===1 ? name(accounts[0]) : 'Расписание для группы', `
       <p>Ежедневно по Москве · Аккаунтов ${accounts.length}</p>
-      <div class="ad-fields"><label>Начало<input required type="time" name="start" value="${s.start}"></label>
+      <div class="admin-fields"><label>Начало<input required type="time" name="start" value="${s.start}"></label>
       <label>Окончание<input required type="time" name="end" value="${s.end}"></label></div>
       <label>Прогрев, минут<input type="number" min="0" max="1439" required name="warm" value="${s.warm}"></label>
       <p>Прогрев входит в интервал. Если окончание раньше начала, работа продолжится на следующие сутки.</p>
-      <div class="ad-preview" role="status"></div>
-      <div class="ad-line"><button class="primary">Сохранить</button><button type="button" class="text-action" id="ad-forget">Убрать расписание</button></div>`);
+      <div class="admin-preview" role="status"></div>
+      <div class="admin-line"><button class="primary">Сохранить</button><button type="button" class="text-action" id="admin-forget">Убрать расписание</button></div>`);
     const preview = form.querySelector('[role=status]');
     const read = () => ({...Object.fromEntries(new FormData(form)),warm:form.elements.warm.valueAsNumber});
     let timer, count = 0;
@@ -310,33 +310,33 @@ export function createAdmin({ api, h, ico, panel, notice, dialog }) {
     form.oninput();
     const apply = schedule => save('schedule',{accounts:accounts.map(p=>p.id),schedule},null,schedule?'Расписание сохранено':'Расписание удалено');
     form.onsubmit = e => { e.preventDefault(); apply(read()); };
-    form.querySelector('#ad-forget').onclick = () => apply(null);
+    form.querySelector('#admin-forget').onclick = () => apply(null);
   }
   function timing(body) {
     const {accounts,shared,duration} = state;
-    body.innerHTML = `<div class="ad-stack"><div class="ad-box box">
+    body.innerHTML = `<div class="admin-stack"><div class="admin-box box">
       <h2>Часы активности</h2><p>Ежедневно по Москве. Расписание задано для ${accounts.filter(p=>p.schedule).length} из ${accounts.length} аккаунтов. Таймеры отключены.</p>
-      <div class="ad-line"><input id="ad-filter" type="search" aria-label="Поиск аккаунта" placeholder="Поиск аккаунта">
-        <button class="secondary" id="ad-all">Выбрать найденные</button><button class="primary" id="ad-bulk"></button><button id="ad-none" class="text-action">Снять выбор</button></div>
-      <div class="ad-schedule"><div class="ad-hours ad-axis"><span>Аккаунт</span><span>Интервал</span>
-      <span class="ad-ticks"><span>00</span><span>06</span><span>12</span><span>18</span><span>24</span></span><span>Прогрев</span></div>
-      <div id="ad-rows"></div></div><small><i class="preparation"></i> Прогрев &nbsp; <i class="active"></i> Основное время</small></div>
-      <form class="ad-box box"><h2>Переписка</h2><label>Лимит одного сеанса, минут<input type="number" min="1" max="1440" name="duration" value="${duration}" required></label>
+      <div class="admin-line"><input id="admin-filter" type="search" aria-label="Поиск аккаунта" placeholder="Поиск аккаунта">
+        <button class="secondary" id="admin-all">Выбрать найденные</button><button class="primary" id="admin-bulk"></button><button id="admin-none" class="text-action">Снять выбор</button></div>
+      <div class="admin-schedule"><div class="admin-hours admin-axis"><span>Аккаунт</span><span>Интервал</span>
+      <span class="admin-ticks"><span>00</span><span>06</span><span>12</span><span>18</span><span>24</span></span><span>Прогрев</span></div>
+      <div id="admin-rows"></div></div><small><i class="preparation"></i> Прогрев &nbsp; <i class="active"></i> Основное время</small></div>
+      <form class="admin-box box"><h2>Переписка</h2><label>Лимит одного сеанса, минут<input type="number" min="1" max="1440" name="duration" value="${duration}" required></label>
       <p>Для сеанса учитывается пересечение часов после прогрева и заданный лимит.</p>
-      ${shared?`<div class="ad-preview">${name(accounts[0])} и ${name(accounts[1])} · ${h(shared)}</div>`:''}
+      ${shared?`<div class="admin-preview">${name(accounts[0])} и ${name(accounts[1])} · ${h(shared)}</div>`:''}
       <button class="secondary">Сохранить лимит</button></form></div>`;
     const marked = new Set();
     function visible() {
-      const q = $('#ad-filter').value.trim().toLowerCase();
+      const q = $('#admin-filter').value.trim().toLowerCase();
       return accounts.filter(p=>(p.name+' @'+p.user).toLowerCase().includes(q));
     }
     function count() {
-      $('#ad-bulk').disabled = !marked.size;
-      $('#ad-bulk').textContent = 'Изменить выбранные · '+marked.size;
+      $('#admin-bulk').disabled = !marked.size;
+      $('#admin-bulk').textContent = 'Изменить выбранные · '+marked.size;
     }
     function rows() {
       const list = visible();
-      $('#ad-rows').innerHTML = list.map(({id,name,schedule:s},i)=>`<div class="ad-hours">
+      $('#admin-rows').innerHTML = list.map(({id,name,schedule:s},i)=>`<div class="admin-hours">
         <label class="check"><input type="checkbox" data-mark="${i}" ${marked.has(id)?'checked':''}>${h(name)}</label>
         <button class="text-action" data-hours="${i}">${s?range(s):'+ Задать часы'}</button>
         ${track(s)}<small>${s?s.warm+' мин':'—'}</small></div>`).join('') || '<p>Ничего не найдено</p>';
@@ -348,10 +348,10 @@ export function createAdmin({ api, h, ico, panel, notice, dialog }) {
       };
       count();
     }
-    $('#ad-filter').oninput = rows;
-    $('#ad-all').onclick = () => { visible().forEach(p=>marked.add(p.id)); rows(); };
-    $('#ad-none').onclick = () => { marked.clear(); rows(); };
-    $('#ad-bulk').onclick = () => hours(accounts.filter(p=>marked.has(p.id)));
+    $('#admin-filter').oninput = rows;
+    $('#admin-all').onclick = () => { visible().forEach(p=>marked.add(p.id)); rows(); };
+    $('#admin-none').onclick = () => { marked.clear(); rows(); };
+    $('#admin-bulk').onclick = () => hours(accounts.filter(p=>marked.has(p.id)));
     $('form').onsubmit = e => { e.preventDefault(); save('settings',{duration:e.target.elements.duration.valueAsNumber},null,'Лимит сохранён'); };
     rows();
   }
@@ -376,25 +376,25 @@ export function createAdmin({ api, h, ico, panel, notice, dialog }) {
   const preview = f => f.kind==='video' ? `<video src="${h(f.url)}" controls playsinline preload="metadata"></video>` :
     `<img src="${h(f.url)}" alt="${h(f.name)}">`;
   function media(body) {
-    body.innerHTML = `<div class="ad-stack"><div class="ad-box box">
+    body.innerHTML = `<div class="admin-stack"><div class="admin-box box">
       <h2>Библиотека</h2><p>Файлы и образцы доступны в этой вкладке до перезагрузки. Они остаются на устройстве.</p>
-      <button class="secondary" id="ad-add-files">${ico('plus',15)}Добавить фото или видео</button>
-      <input hidden type="file" id="ad-files" accept="${accept}" multiple>
-      ${library.map((f,i)=>`<div class="ad-row"><div class="ad-thumb">${preview(f)}</div>
+      <button class="secondary" id="admin-add-files">${ico('plus',15)}Добавить фото или видео</button>
+      <input hidden type="file" id="admin-files" accept="${accept}" multiple>
+      ${library.map((f,i)=>`<div class="admin-row"><div class="admin-thumb">${preview(f)}</div>
         <span>${h(f.name)}<small>${stamp(f.meta)}</small></span><button class="text-action" data-asset="${i}">Убрать</button></div>`).join('')}
-      </div><div class="ad-box box"><h2>Шаблоны метаданных</h2>
+      </div><div class="admin-box box"><h2>Шаблоны метаданных</h2>
       <p>Демо закрепляет название и версию образца за новыми загрузками. Содержимое файлов не меняется.</p>
-      <div class="ad-fields">${Object.entries(formats).map(([kind,types])=>{
+      <div class="admin-fields">${Object.entries(formats).map(([kind,types])=>{
         const t = templates[kind];
-        return `<div class="ad-sample"><strong>${kind==='photo'?'Фото':'Видео'}</strong>
+        return `<div class="admin-sample"><strong>${kind==='photo'?'Фото':'Видео'}</strong>
           <small>${t?stamp(t):'Образец не выбран'}</small>
           <input type="file" hidden accept="${types}" id="sample-${kind}">
-          <div class="ad-line"><button class="secondary" data-sample="${kind}">${t?'Заменить':'Загрузить образец'}</button>
+          <div class="admin-line"><button class="secondary" data-sample="${kind}">${t?'Заменить':'Загрузить образец'}</button>
           ${t?`<button class="text-action" data-drop="${kind}">Убрать</button>`:''}</div>
           ${t?`<label class="check"><input type="checkbox" data-enable="${kind}" ${t.enabled?'checked':''}>Для новых загрузок</label>`:''}</div>`;
       }).join('')}</div></div></div>`;
-    $('#ad-add-files').onclick = () => $('#ad-files').click();
-    $('#ad-files').onchange = e => addFiles(e.target.files,library);
+    $('#admin-add-files').onclick = () => $('#admin-files').click();
+    $('#admin-files').onchange = e => addFiles(e.target.files,library);
     for (const b of root.querySelectorAll('[data-asset]')) b.onclick = () => { release(library.splice(+b.dataset.asset,1)); render(); };
     for (const b of root.querySelectorAll('[data-drop]')) b.onclick = () => { delete templates[b.dataset.drop]; render(); };
     for (const b of root.querySelectorAll('[data-enable]')) b.onchange = () => templates[b.dataset.enable].enabled=b.checked;
@@ -413,39 +413,39 @@ export function createAdmin({ api, h, ico, panel, notice, dialog }) {
   function stories(body,p) {
     if (!drafts.has(p.id)) drafts.set(p.id,[]);
     const files = drafts.get(p.id), selected = files[0];
-    body.innerHTML = `<div class="ad-columns ad-stories"><div class="ad-story">
+    body.innerHTML = `<div class="admin-columns admin-stories"><div class="admin-story">
       <strong>${name(p)}</strong>${selected?preview(selected):'Предпросмотр сторис'}
       <span>${h(selected?.caption)}</span></div>
-      <div class="ad-box box"><h2>Сторис</h2>
+      <div class="admin-box box"><h2>Сторис</h2>
       <p>Черновики хранятся в этой вкладке до перезагрузки. Публикация в Telegram отключена.</p>
-      <button class="primary" id="ad-upload">${ico('plus',16)}Загрузить фото или видео</button>
-      <input type="file" hidden id="ad-story-file" accept="${accept}">
+      <button class="primary" id="admin-upload">${ico('plus',16)}Загрузить фото или видео</button>
+      <input type="file" hidden id="admin-story-file" accept="${accept}">
       ${selected?`<small>${stamp(selected.meta)}</small>
-        <label>Подпись<textarea id="ad-caption" rows="3" maxlength="200">${h(selected.caption)}</textarea></label>
-        <button class="text-action ad-danger" id="ad-delete">Удалить черновик</button>`:''}
+        <label>Подпись<textarea id="admin-caption" rows="3" maxlength="200">${h(selected.caption)}</textarea></label>
+        <button class="text-action admin-danger" id="admin-delete">Удалить черновик</button>`:''}
       <h2>Черновики · ${files.length}</h2>
       ${files.map((f,i)=>`<button class="secondary" data-draft="${i}" aria-pressed="${i===0}">${ico(f.kind)}${h(f.name)}</button>`).join('')}</div></div>`;
-    $('#ad-upload').onclick = () => $('#ad-story-file').click();
-    $('#ad-story-file').onchange = e => addFiles(e.target.files,files);
+    $('#admin-upload').onclick = () => $('#admin-story-file').click();
+    $('#admin-story-file').onchange = e => addFiles(e.target.files,files);
     if (!selected) return;
-    $('.ad-story img, .ad-story video').onerror = () => notice('Браузер не смог открыть файл');
-    $('#ad-caption').oninput = e => $('.ad-story span').textContent = selected.caption = e.target.value;
-    $('#ad-delete').onclick = () => { release(files.splice(0,1)); render(); };
+    $('.admin-story img, .admin-story video').onerror = () => notice('Браузер не смог открыть файл');
+    $('#admin-caption').oninput = e => $('.admin-story span').textContent = selected.caption = e.target.value;
+    $('#admin-delete').onclick = () => { release(files.splice(0,1)); render(); };
     for (const b of root.querySelectorAll('[data-draft]')) b.onclick = () => { files.unshift(...files.splice(+b.dataset.draft,1)); render(); };
   }
   function connectTelegram() {
-    panel('Подключить Telegram аккаунт', `<form class="ad-form" id="ad-telegram-form">
+    panel('Подключить Telegram аккаунт', `<form class="admin-form" id="admin-telegram-form">
       <p>Выберите папку <code>tdata</code> уже авторизованного Telegram Desktop. Папка будет загружена на сервер и обработана там.</p>
-      <label>Папка tdata<input id="ad-tdata" type="file" webkitdirectory directory multiple required></label>
+      <label>Папка tdata<input id="admin-tdata" type="file" webkitdirectory directory multiple required></label>
       <label>Пароль папки <small>если задан в Telegram Desktop</small><input name="passcode" type="password" maxlength="256" autocomplete="off"></label>
-      <p id="ad-tdata-info" role="status">Папка не выбрана.</p>
-      <progress id="ad-tdata-progress" max="100" value="0" hidden aria-label="Ход загрузки"></progress>
-      <div class="ad-error" role="alert"></div><div class="formfoot"><button type="button" class="secondary" id="ad-tdata-cancel">Отмена</button>
+      <p id="admin-tdata-info" role="status">Папка не выбрана.</p>
+      <progress id="admin-tdata-progress" max="100" value="0" hidden aria-label="Ход загрузки"></progress>
+      <div class="admin-error" role="alert"></div><div class="formfoot"><button type="button" class="secondary" id="admin-tdata-cancel">Отмена</button>
       <button class="primary" type="submit" disabled>Импортировать tdata</button></div></form>`);
-    const form = dialog.querySelector('#ad-telegram-form');
-    const picker = form.querySelector('#ad-tdata');
-    const info = form.querySelector('#ad-tdata-info');
-    const progress = form.querySelector('#ad-tdata-progress');
+    const form = dialog.querySelector('#admin-telegram-form');
+    const picker = form.querySelector('#admin-tdata');
+    const info = form.querySelector('#admin-tdata-info');
+    const progress = form.querySelector('#admin-tdata-progress');
     const submit = form.querySelector('[type=submit]');
     const error = form.querySelector('[role=alert]');
     const limit = 512 * 1024 * 1024;
@@ -456,14 +456,14 @@ export function createAdmin({ api, h, ico, panel, notice, dialog }) {
       info.textContent = bytes > limit ? 'Папка больше 512 МиБ. Выберите папку меньшего размера.' :
         files.length ? `Выбрано файлов: ${files.length} · ${Math.ceil(bytes / 1024 / 1024)} МиБ` : 'Папка не выбрана.';
     };
-    form.querySelector('#ad-tdata-cancel').onclick = () => dialog.close();
+    form.querySelector('#admin-tdata-cancel').onclick = () => dialog.close();
     form.onsubmit = event => {
       event.preventDefault();
       const files = [...picker.files];
       if (!files.length) return;
       submit.disabled = true;
       picker.disabled = true;
-      form.querySelector('#ad-tdata-cancel').disabled = true;
+      form.querySelector('#admin-tdata-cancel').disabled = true;
       progress.hidden = false;
       info.textContent = 'Загружаем папку на сервер…';
       error.textContent = '';
@@ -483,7 +483,7 @@ export function createAdmin({ api, h, ico, panel, notice, dialog }) {
           error.textContent = result.error || 'Не удалось импортировать папку tdata.';
           submit.disabled = false;
           picker.disabled = false;
-          form.querySelector('#ad-tdata-cancel').disabled = false;
+          form.querySelector('#admin-tdata-cancel').disabled = false;
           progress.hidden = true;
           info.textContent = 'Проверьте папку и пароль и повторите импорт.';
           return;
@@ -497,7 +497,7 @@ export function createAdmin({ api, h, ico, panel, notice, dialog }) {
         error.textContent = 'Сервер не ответил на загрузку папки.';
         submit.disabled = false;
         picker.disabled = false;
-        form.querySelector('#ad-tdata-cancel').disabled = false;
+        form.querySelector('#admin-tdata-cancel').disabled = false;
         progress.hidden = true;
       };
       request.send(data);
@@ -506,12 +506,12 @@ export function createAdmin({ api, h, ico, panel, notice, dialog }) {
   }
   function telegram(body) {
     const connected = state.accounts.filter(account => account.telegram);
-    body.innerHTML = `<div class="ad-box box"><h2>${connected.length ? 'Telegram подключён' : 'Telegram не подключён'}</h2>
+    body.innerHTML = `<div class="admin-box box"><h2>${connected.length ? 'Telegram подключён' : 'Telegram не подключён'}</h2>
       <p>${connected.length ? 'Сеанс технического аккаунта хранится на сервере архива. Повторно папка tdata на компьютере не нужна.' : 'Подключите уже авторизованный технический аккаунт Telegram папкой tdata.'}</p>
-      ${connected.map(account => `<a class="ad-row" href="${url('profile',account.id)}">${identity(account)}<span class="ad-on">Подключён ${ico('right',15)}</span></a>`).join('')}
-      <button class="primary" id="ad-connect">${ico('link',16)}${connected.length ? 'Подключить ещё один Telegram аккаунт' : 'Подключить Telegram аккаунт'}</button>
+      ${connected.map(account => `<a class="admin-row" href="${url('profile',account.id)}">${identity(account)}<span class="admin-on">Подключён ${ico('right',15)}</span></a>`).join('')}
+      <button class="primary" id="admin-connect">${ico('link',16)}${connected.length ? 'Подключить ещё один Telegram аккаунт' : 'Подключить Telegram аккаунт'}</button>
       <small>Пароль папки используется только во время импорта и не сохраняется.</small></div>`;
-    $('#ad-connect').onclick = connectTelegram;
+    $('#admin-connect').onclick = connectTelegram;
   }
   return { mount, dispose() { disposed=true; reset(); } };
 }

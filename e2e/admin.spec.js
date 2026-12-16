@@ -20,7 +20,7 @@ test('Telegram connection stays in Archive and uploads tdata through the site', 
     })
   }));
   await button(page,'Подключить Telegram аккаунт').first().click();
-  await page.locator('#ad-tdata').setInputFiles(fileURLToPath(new URL('./fixtures', import.meta.url)));
+  await page.locator('#admin-tdata').setInputFiles(fileURLToPath(new URL('./fixtures', import.meta.url)));
   await expect(button(page,'Импортировать tdata')).toBeEnabled();
   await button(page,'Импортировать tdata').click();
   await expect(page.getByText('Telegram аккаунт подключён на сервере')).toBeVisible();
@@ -42,6 +42,27 @@ test('Archive admin sections and account creation stay in Muse Archive', async (
   await expect(page.getByRole('heading',{name:'Telegram не подключён'})).toBeVisible();
 });
 
+test('model deep link shows every Admin section with common ad filters enabled', async ({page,baseURL}) => {
+  const model = await page.request.post('/api/models', {headers:{Origin:baseURL},data:{name:'Тест'}});
+  expect(model.status()).toBe(201);
+  await page.goto('/?model=' + (await model.json()).id + '#admin');
+  await page.addStyleTag({content:'.ad-main, #ad-content, .ad-line, .ad-card, .ad-row { display:none !important }'});
+  const nav = page.getByRole('navigation',{name:'Muse Admin'});
+  await expect(nav).toBeVisible();
+  await expect(page.locator('h1')).toBeVisible();
+  await expect(button(page,'Создать локальный профиль')).toBeVisible();
+  await create(page,'Тестовый профиль');
+  for (const [section,content] of [
+    ['Каналы и ИИ','Общие теги'], ['Расписание','Часы активности'],
+    ['Медиа','Библиотека'], ['Диалоги','Telegram не подключён'],
+    ['Комментарии','Нет комментариев'], ['Аккаунты','Тестовый профиль']
+  ]) {
+    await nav.getByRole('link',{name:section,exact:true}).click();
+    await expect(page.getByRole('heading',{level:1,name:section})).toBeVisible();
+    await expect(page.getByText(content,{exact:true})).toBeVisible();
+  }
+});
+
 async function create(page, first) {
   await button(page,'Добавить аккаунт').click();
   await page.getByLabel('Имя аккаунта').fill(first);
@@ -56,14 +77,14 @@ test('Admin stores a profile and avatar privately, keeps the archive location an
   await page.getByLabel('Фамилия').fill('Лис');
   await page.getByLabel('Имя пользователя').fill('@fox');
   await page.getByLabel('О себе').fill('<тест>');
-  await page.locator('#ad-file').setInputFiles(pixel);
-  await expect(page.locator('#ad-photo img')).toHaveAttribute('src',/^data:image/);
+  await page.locator('#admin-file').setInputFiles(pixel);
+  await expect(page.locator('#admin-photo img')).toHaveAttribute('src',/^data:image/);
   await button(page,'Сохранить профиль').click();
   await expect(page.locator('h1')).toHaveText('Ира Лис');
   await page.reload();
   await expect(page.getByLabel('О себе')).toHaveValue('<тест>');
   await expect(page.getByLabel('Имя пользователя')).toHaveValue('fox');
-  const photo = await page.locator('#ad-photo img').getAttribute('src');
+  const photo = await page.locator('#admin-photo img').getAttribute('src');
   expect((await page.request.get(photo)).status()).toBe(200);
   await link(page,'Вернуться в Muse Archive').click();
   await link(page,'Задачи').click();
@@ -98,15 +119,15 @@ test('bulk hours, midnight overlap and channels persist, deletion removes a prof
   await expect(page.getByRole('dialog')).toContainText('135 мин');
   await button(page,'Сохранить').click();
   await expect(button(page,'23:30 – 02:00 +1')).toHaveCount(2);
-  await expect(page.locator('main .ad-preview')).toContainText('23:45 – 23:55');
+  await expect(page.locator('main .admin-preview')).toContainText('23:45 – 23:55');
   await link(page,'Каналы и ИИ').click();
   await page.getByLabel('Теги',{exact:true}).fill('Город, #мода');
   await button(page,'Добавить').click();
   await button(page,'Найти каналы для всех').click();
   await button(page,'Добавить всем · 2').click();
   await expect(page.getByRole('dialog')).toBeHidden();
-  await page.locator('.ad-row').first().click();
-  await expect(page.locator('#ad-content')).toContainText('Подписки · 2');
+  await page.locator('.admin-row').first().click();
+  await expect(page.locator('#admin-content')).toContainText('Подписки · 2');
   await page.getByLabel('Канал',{exact:true}).fill('https://t.me/News');
   await button(page,'Добавить').click();
   await expect(page.getByText('@news')).toBeVisible();
@@ -121,8 +142,8 @@ test('bulk hours, midnight overlap and channels persist, deletion removes a prof
   await link(page,'Профиль').click();
   await button(page,'Удалить аккаунт').click();
   await button(page,'Удалить из Muse Admin').click();
-  await expect(page.locator('.ad-card')).toHaveCount(1);
-  await expect(page.locator('.ad-card')).toContainText('Яна');
+  await expect(page.locator('.admin-card')).toHaveCount(1);
+  await expect(page.locator('.admin-card')).toContainText('Яна');
 });
 
 test('Admin rejects stale edits, cross-origin submissions and invalid schedules atomically', async ({page,baseURL}) => {
@@ -146,11 +167,11 @@ test('phone switches modes, edits a story and returns to the archive without ove
   await expect(button(page,'Создать локальный профиль')).toBeVisible();
   await create(page,'Аня');
   await link(page,'Сторис').click();
-  await page.locator('#ad-story-file').setInputFiles(pixel);
+  await page.locator('#admin-story-file').setInputFiles(pixel);
   await page.getByLabel('Подпись').fill('Утро');
-  await expect(page.locator('.ad-story span')).toHaveText('Утро');
+  await expect(page.locator('.admin-story span')).toHaveText('Утро');
   for (const section of ['Расписание','Медиа','Диалоги','Аккаунты']) {
-    await page.locator('.ad-nav').getByRole('link',{name:section}).click();
+    await page.locator('.admin-nav').getByRole('link',{name:section}).click();
     await expect(page.locator('h1')).toContainText(section);
     expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
   }
