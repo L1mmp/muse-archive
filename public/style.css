@@ -431,13 +431,24 @@ main:has(.signin) { min-height: 100dvh; display: grid; place-items: center; padd
 #task-filter button:hover { color: var(--iris) }
 #task-filter [aria-pressed=true] { color: var(--bg); background: var(--text) }
 #task-progress { font-size: 13px; color: var(--muted); font-variant-numeric: tabular-nums }
-#board { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 24px; align-items: start }
-.task-lane { display: grid; grid-template-columns: minmax(0,1fr); gap: 10px }
+#board { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 24px }
+.task-lane { display: grid; grid-template-columns: minmax(0,1fr); align-content: start; gap: 10px; padding-bottom: 20px }
 .task-lane h2 { gap: 9px; margin-bottom: 4px; padding: 10px 0 15px; border-bottom: 1px solid var(--line) }
 .task-lane h2::before { content: ''; width: 9px; height: 9px; border-radius: 50%; background: var(--iris) }
 .task-lane.finished h2::before { background: var(--mint) }
 .task-lane h2 span { font-size: 13px; font-weight: 500; color: var(--muted); letter-spacing: 0 }
-.task { display: flex; align-items: flex-start; background: var(--surface); border: 1px solid var(--line); border-radius: 14px; padding: 0 0 0 18px; gap: 6px }
+.task { display: flex; align-items: flex-start; background: var(--surface); border: 1px solid var(--line); border-radius: 14px; gap: 6px; cursor: grab; user-select: none }
+.task-grip { flex: 0 0 34px; margin-right: -6px; align-self: stretch; touch-action: none; display: grid; justify-items: center; padding-top: 20px; color: var(--muted) }
+.task-grip::before { content: ''; width: 12px; height: 18px; background: radial-gradient(circle,currentColor 1.4px,transparent 1.6px) 0 0/6px 6px }
+.task-grip:hover { color: var(--iris) }
+#board.moving, #board.moving * { cursor: grabbing }
+.task.dragging { opacity: .42 }
+.task-preview { position: fixed; z-index: 6; pointer-events: none; padding: 10px 16px; max-width: min(340px,90vw); border-radius: 12px; border: 1px solid var(--iris); background: var(--raised); box-shadow: 0 6px 22px #0002; white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
+.task-lane .drop-before, .task-lane .drop-after { position: relative }
+.task-lane .drop-before::after, .task-lane .drop-after::after { content: ''; position: absolute; inset-inline: 0; height: 3px; border-radius: 3px; background: var(--iris) }
+.task-lane .drop-before::after { top: -7px }
+.task-lane .drop-after::after { bottom: -7px }
+.finished .drop-before::after, .finished .drop-after::after { background: var(--mint) }
 .task:hover { border-color: var(--hover) }
 .task input { width: 19px; height: 19px; flex: none; margin: 20px 0 0; cursor: pointer; accent-color: var(--mint) }
 .task-open { flex: 1; text-align: left; min-width: 0; padding: 18px 17px 17px 8px; background: transparent; border: 0; border-radius: 10px; overflow-wrap: anywhere }
@@ -455,7 +466,8 @@ main:has(.signin) { min-height: 100dvh; display: grid; place-items: center; padd
   #board { grid-template-columns: minmax(0,1fr) }
   .task-tools { margin-bottom: 10px }
   #task-filter button { padding: 7px 10px }
-  .task { padding-left: 13px }
+  .task-grip { flex-basis: 38px }
+  .task-meta { flex-wrap: wrap }
   .task-form input:not([type=checkbox]),.task-form textarea,.task-form select { font-size: 16px }
 }
 

@@ -31,6 +31,7 @@ PUBLIC = {
     "index.html",
     "style.css",
     "app.js",
+    "task-drag.js",
     "admin.js",
     "admin.css",
     "social.js",

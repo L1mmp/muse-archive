@@ -8,18 +8,25 @@ from datetime import date
 from common import ROOT, Problem, require, uid
 
 
+TASK_ORDER = """done, position,
+    CASE WHEN done=0 THEN coalesce(nullif(due,''),'9999-12-31') END,
+    CASE WHEN done=0 THEN coalesce(nullif(time,''),'24:00') END, updated DESC, rowid DESC"""
+
+
 def initialize(db):
     db.executescript("""
         CREATE TABLE IF NOT EXISTS tasks (
             id TEXT PRIMARY KEY, title TEXT NOT NULL, note TEXT NOT NULL,
             assignee TEXT REFERENCES accounts(login), due TEXT NOT NULL, time TEXT NOT NULL,
             done INTEGER NOT NULL DEFAULT 0, revision INTEGER NOT NULL DEFAULT 1,
-            updated INTEGER NOT NULL
+            updated INTEGER NOT NULL, position INTEGER
         ) STRICT;
         CREATE TABLE IF NOT EXISTS guidelines (
             scope TEXT PRIMARY KEY, version INTEGER NOT NULL, tree TEXT NOT NULL, marks TEXT NOT NULL
         ) STRICT;
     """)
+    if not any(row["name"] == "position" for row in db.execute("PRAGMA table_info(tasks)")):
+        db.execute("ALTER TABLE tasks ADD COLUMN position INTEGER")
     if not db.execute("SELECT 1 FROM guidelines WHERE scope='master'").fetchone():
         with db:
             db.execute(
@@ -29,9 +36,7 @@ def initialize(db):
 
 
 def tasks(db, login):
-    rows = db.execute("""SELECT id,title,note,assignee,due,time,done,revision FROM tasks ORDER BY done,
-        CASE WHEN done=0 THEN coalesce(nullif(due,''),'9999-12-31') END,
-        CASE WHEN done=0 THEN coalesce(nullif(time,''),'24:00') END, updated DESC, rowid DESC""")
+    rows = db.execute(f"SELECT id,title,note,assignee,due,time,done,revision FROM tasks ORDER BY {TASK_ORDER}")
     result = []
     for row in rows:
         owner = row["assignee"]
@@ -68,9 +73,25 @@ def task_fields(db, login, data):
     return title.strip(), note.strip(), owner, due, clock
 
 
+def place_task(db, ident, done, before):
+    # Resolve the visible neighbour against the full lane, including filtered-out tasks.
+    rows = db.execute(
+        f"SELECT id,position FROM tasks WHERE done=? AND id<>? ORDER BY {TASK_ORDER}", (done, ident)
+    )
+    positions = {row["id"]: row["position"] for row in rows}
+    ids = list(positions)
+    require(before is None or isinstance(before, str), "Проверьте позицию задачи.")
+    require(before is None or before in positions, "Список задач изменился. Повторите перенос.", 409)
+    ids.insert(len(ids) if before is None else ids.index(before), ident)
+    db.executemany(
+        "UPDATE tasks SET position=? WHERE id=?",
+        ((index, key) for index, key in enumerate(ids) if positions.get(key) != index),
+    )
+
+
 def save_task(db, login, data):
     action = data.get("action")
-    require(action in ("create", "edit", "toggle", "remove"), "Неизвестное действие.")
+    require(action in ("create", "edit", "toggle", "move", "remove"), "Неизвестное действие.")
     ident = uid() if action == "create" else data.get("id")
     revision = data.get("revision")
     require(
@@ -79,10 +100,10 @@ def save_task(db, login, data):
     )
     now = time.time_ns() // 1_000_000
     with db:
-        if action == "toggle":
+        if action in ("toggle", "move"):
             require(type(data.get("done")) is bool, "Укажите статус задачи.")
             result = db.execute(
-                "UPDATE tasks SET done=?,updated=?,revision=revision+1 WHERE id=? AND revision=?",
+                "UPDATE tasks SET done=?,position=NULL,updated=?,revision=revision+1 WHERE id=? AND revision=?",
                 (data["done"], now, ident, revision),
             )
         elif action == "remove":
@@ -102,6 +123,8 @@ def save_task(db, login, data):
                     (*fields, ident, revision),
                 )
         require(result.rowcount, "Задача уже изменена или удалена. Проверьте её в списке.", 409)
+        if action == "move":
+            place_task(db, ident, data["done"], data.get("before"))
     return {"id": ident}
 
 

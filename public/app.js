@@ -1,6 +1,7 @@
 import { mountGuideline } from './guideline.js';
 import { createAdmin } from './admin.js';
 import { mountFeed } from './feed.js';
+import { enableTaskDrag } from './task-drag.js';
 import MarkdownIt from './markdown-it.js';
 import { networks, profileUrl } from './social.js';
 const $ = s => document.querySelector(s);
@@ -340,8 +341,9 @@ function taskCard(task,now) {
   const day=due===now.slice(0,10)?'Сегодня':due && taskDay.format(new Date(due));
   const deadline=due?`<time class="${late?'late':''}" datetime="${due}${time?'T'+time+'+03:00':''}">${late?'Просрочено · ':''}${day}${time?' · '+time:''}</time>`:'';
   return `<article class="task" data-task="${id}">
+    <span class="task-grip" title="Перетащите задачу" aria-hidden="true"></span>
     <input type="checkbox" ${done?'checked':''} aria-label="${done?'Вернуть в работу':'Завершить'} · ${h(title)}">
-    <button class="task-open" title="Открыть задачу"><strong>${h(title)}</strong>
+    <button class="task-open" title="Открыть задачу · Alt + ↑/↓ для перемещения" aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"><strong>${h(title)}</strong>
       ${note?`<span class="task-note">${h(note)}</span>`:''}
       <span class="task-meta"><span>${ico('person',13)}${owners[assignee]}</span>${deadline}</span>
     </button>
@@ -357,6 +359,7 @@ function drawTasks() {
   for(const button of document.querySelectorAll('#task-filter button'))
     button.setAttribute('aria-pressed',String(button.dataset.filter===taskFilter));
   const focus=document.activeElement?.closest('[data-task]')?.dataset.task;
+  const control=document.activeElement?.matches('.task-open')?'.task-open':'input';
   const columns=[false,true].map(done=>{
     const tasks=visible.filter(t=>t.done===done);
     const empty=done?'Здесь появятся выполненные задачи.':'Нет задач в работе.';
@@ -368,7 +371,7 @@ function drawTasks() {
   if(board.taskMarkup!==columns){
     board.taskMarkup=columns;
     board.innerHTML=columns;
-    if(focus) board.querySelector(`[data-task="${focus}"] input`)?.focus({preventScroll:true});
+    if(focus) board.querySelector(`[data-task="${focus}"] ${control}`)?.focus({preventScroll:true});
   }
 }
 setInterval(()=>{
@@ -389,15 +392,24 @@ async function refreshTasks(){
   }
 }
 function setupTasks(){
+  const board=$('#board');
+  enableTaskDrag(board,async (id,done,before)=>{
+    const task=taskList.find(t=>t.id===id);
+    if(!task) return;
+    try {
+      await tasksApi({action:'move',id,revision:task.revision,done,before});
+    } catch(error) { notice(error.message); }
+    finally { if(board.isConnected) await refreshTasks(); }
+  });
   $('#new-task').onclick=()=>editTask();
   $('#task-filter').onclick=event=>{
     if(!event.target.dataset.filter) return;
     taskFilter=event.target.dataset.filter;
     drawTasks();
   };
-  $('#board').onclick=async event=>{
+  board.onclick=async event=>{
     const card=event.target.closest('[data-task]');
-    if(!card) return;
+    if(!card || event.target.closest('.task-grip')) return;
     const task=taskList.find(t=>t.id===card.dataset.task);
     if(!task) return;
     if(!event.target.matches('input')) return editTask(task);
