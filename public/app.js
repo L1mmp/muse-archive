@@ -1338,6 +1338,11 @@ function updateMessage() {
 }
 function renderUpdateStatus() {
   updateButton.hidden=!updateInfo?.allowed;
+  const bar=$('#update-bar');
+  bar.hidden=!updateRunning();
+  const label=bar.hidden ? '' : updateDisconnected ? 'Обновление · Ждём связи с сайтом…'
+    : updateInfo.status.state==='queued' ? 'Обновление в очереди' : 'Сайт обновляется…';
+  if(bar.textContent!==label) bar.textContent=label;
   if(!$('#update-state')) return;
   const version=updateInfo?.currentVersion || (updateInfo?.status.state==='succeeded' && updateInfo.status.version);
   const auto=updateInfo?.automatic;
@@ -1389,12 +1394,14 @@ async function refreshUpdate() {
     updateInfo=info;
     updateUnconfirmed=updateDisconnected=false;
   } catch {
-    if(request!==updateRequest || !updateInfo?.allowed) return;
+    if(request!==updateRequest) return;
     updateDisconnected=true;
   }
   renderUpdateStatus();
   if(updateRunning() || updateUnconfirmed || (dialog.open && $('#update-state'))) {
     updateTimer=setTimeout(refreshUpdate,1800);
+  } else if(!document.hidden && (updateInfo?.available || updateDisconnected)) {
+    updateTimer=setTimeout(refreshUpdate,4000);
   }
 }
 async function submitUpdate() {
@@ -1687,7 +1694,10 @@ window.addEventListener('online',()=>{
 });
 document.addEventListener('visibilitychange',()=>{
   syncVideoPreviews();
-  if(document.visibilityState==='visible' && !reloadIfIdle()) refreshLive();
+  if(document.visibilityState==='visible' && !reloadIfIdle()) {
+    if(!$('.masthead').hidden) refreshUpdate();
+    refreshLive();
+  }
 });
 window.addEventListener('hashchange',async ()=>{
   if($('.masthead').hidden) return;
