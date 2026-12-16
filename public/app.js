@@ -1,5 +1,6 @@
 import { mountGuideline } from './guideline.js';
 import { createAdmin } from './admin.js';
+import { mountFeed } from './feed.js';
 import MarkdownIt from './markdown-it.js';
 import { networks, profileUrl } from './social.js';
 const $ = s => document.querySelector(s);
@@ -77,7 +78,9 @@ let events, serverRevision, pollTimer, refreshRequested=false, refreshing=false,
 let reloadPending=false, saving=0, refreshAfterVideo=false;
 const route = () => location.hash.slice(1) || 'overview';
 const inAdmin = () => route().split('/')[0] === 'admin';
+const inFeed = () => route().split('/')[0] === 'feed';
 let admin, archiveHash = '#overview';
+let feed;
 const modelId = new URLSearchParams(location.search).get('model') ?? 'default';
 function modelUrl(path, id=modelId) {
   const url = new URL(path, location.origin);
@@ -120,7 +123,7 @@ function load(live=false){
       }
       const active=await api('/api/models');
       if(generation!==authGeneration) return;
-      const destination=inAdmin() || ['models','trash','tasks'].includes(route())?route():'overview';
+      const destination=inAdmin() || inFeed() || ['models','trash','tasks'].includes(route())?route():'overview';
       if(active.length) {
         location.replace(modelUrl('/#'+destination,active[0].id));
         return;
@@ -143,6 +146,7 @@ function load(live=false){
     ({items,model}=snapshot);
     $('.masthead').hidden=false;
     if(initial || changed || !live) render(!initial);
+    else if(inFeed()) await feed?.refresh();
     else if(route()==='tasks') await refreshTasks();
     else if(route()==='guideline') await $('#guideline')?.refresh();
     else if(favoritesChanged) refreshFavorites();
@@ -181,7 +185,7 @@ async function refreshLive(){
 }
 const isPlaying = video => video && !video.paused && !video.ended && !video.error;
 function reloadIfIdle(){
-  if(!reloadPending || dialog.open || saving || isPlaying($('#item-video'))) return false;
+  if(!reloadPending || dialog.open || saving || isPlaying($('#item-video')) || isPlaying($('.feed-screen video'))) return false;
   reloadPending=false;
   location.reload();
   return true;
@@ -202,6 +206,7 @@ function showLogin(){
   authGeneration++;
   admin?.dispose();
   admin=undefined;
+  feed=undefined;
   archiveHash='#overview';
   document.body.classList.remove('in-admin');
   $('.brand').lastChild.textContent='Muse Archive';
@@ -251,7 +256,7 @@ function showLogin(){
 const shortcuts = [['overview','Обзор','grid'], ['tasks','Задачи','tasks']];
 const sectionGroups = [
   ['', shortcuts],
-  ['Архив', [['library','Материалы','folder'], ['favorites','Избранное','heart'], ['map','Карта связей','map']]],
+  ['Архив', [['feed','Видеолента','video'], ['library','Материалы','folder'], ['favorites','Избранное','heart'], ['map','Карта связей','map']]],
   ['Работа с моделью', [['spec','Мастер-спека','spec'], ['guide','Чеклист генерации','checklist'], ['guideline','Гайдлайн','lore']]]
 ];
 $('#sections').insertAdjacentHTML('beforebegin',shortcuts.map(([id,text])=>`<a href="#${id}">${text}</a>`).join(''));
@@ -288,8 +293,13 @@ function navigation() {
   $('#mode-switch').href=activeAdmin?archiveHash:'#admin';
   $('#mode-switch span').textContent=activeAdmin?'Архив':'Admin';
   $('#mode-switch').setAttribute('aria-label',activeAdmin?'Вернуться в Muse Archive':'Muse Admin');
-  $('#find').hidden=$('#sections').hidden=$('#tabs > a[href="#overview"]').hidden=emptyArchive;
-  if(emptyArchive) $('#sections').open=false;
+  $('#find').hidden=emptyArchive;
+  for(const link of document.querySelectorAll('#tabs a')) {
+    link.hidden=emptyArchive && !['#feed','#tasks'].includes(link.hash);
+  }
+  for(const group of document.querySelectorAll('#sections .menu-group')) {
+    group.hidden=!group.querySelector('a:not([hidden])');
+  }
   $('.brand').href=activeAdmin?'#admin':emptyArchive?'#models':'#overview';
   const section = route().split('/')[0];
   const active = ['folder','item'].includes(section) ? 'library' : section;
@@ -899,8 +909,17 @@ function detail(i){
 }
 function render(live=false){
  resize?.disconnect();
- if(emptyArchive && !inAdmin() && !['models','trash','tasks'].includes(route())) history.replaceState(null,'','/#models');
+ if(emptyArchive && !inAdmin() && !inFeed() && !['models','trash','tasks'].includes(route())) history.replaceState(null,'','/#models');
  navigation();
+ if(inFeed()){
+   document.title='Видеолента · Muse Archive';
+   if(feed?.section===route() && $('#feed')) return feed.refresh();
+   $('#main').innerHTML='<section id="feed"></section>';
+   feed=mountFeed($('#feed'),{section:route(),api,h,ico,upload:uploadFeedVideo,notice});
+   syncVideoPreviews();
+   return;
+ }
+ feed=undefined;
  if(inAdmin()) {
    if(live && $('#admin')) return;
    $('#main').innerHTML='<div id="admin"></div>';
@@ -1198,6 +1217,10 @@ dialog.addEventListener('close',()=>{
   reloadIfIdle();
 });
 function playbackSettled(event){
+  if(event.target===$('.feed-screen video')){
+    reloadIfIdle();
+    return;
+  }
   if(event.target.id!=='item-video' || event.target!==$('#item-video')) return;
   if(!reloadIfIdle() && refreshAfterVideo) render(true);
 }
@@ -1350,14 +1373,11 @@ function readImage(file) {
     reader.readAsDataURL(file);
   });
 }
-function uploadVideo(file,title,id,progress) {
+function uploadMp4(file,url,progress) {
   const generation=authGeneration;
-  const params=new URLSearchParams({title});
-  if(id) params.set('item',id);
-  const url='/api/videos?'+params;
   return new Promise((resolve,reject)=>{
     const request=new XMLHttpRequest();
-    request.open('POST',modelUrl(url));
+    request.open('POST',url);
     request.responseType='json';
     request.setRequestHeader('Content-Type','video/mp4');
     request.upload.onprogress=event=>{
@@ -1369,6 +1389,33 @@ function uploadVideo(file,title,id,progress) {
     };
     request.onerror=()=>reject(Error('Не удалось загрузить MP4. Проверьте подключение.'));
     request.send(file);
+  });
+}
+function validateMp4(file){
+  if(!file || (!/\.mp4$/i.test(file.name) && file.type!=='video/mp4')) throw Error('Выберите файл MP4.');
+  if(file.size>64*1024*1024) throw Error('Максимальный размер MP4 — 64 МиБ.');
+}
+function uploadFeedVideo(refresh){
+  panel('Добавить видео',`<form id="form">
+    <label>Файл MP4 (до 64 МиБ)<input type="file" name="video" accept="video/mp4,.mp4" required></label>
+    <label>Название<input name="title" maxlength="160" placeholder="По умолчанию — имя файла"></label>
+    <div id="feed-upload-progress" hidden>Загружаем видео… <progress aria-label="Ход загрузки"></progress></div>
+    <div id="error" role="alert"></div><div class="formfoot"><button class="primary" type="submit">Загрузить</button></div>
+  </form>`);
+  const status=$('#feed-upload-progress');
+  const progress=status.querySelector('progress');
+  submit(async data=>{
+    const file=data.get('video');
+    validateMp4(file);
+    const title=data.get('title').trim() || file.name.replace(/\.mp4$/i,'').trim().slice(0,160);
+    progress.removeAttribute('value');
+    status.hidden=false;
+    try { return await uploadMp4(file,'/api/feed/videos?'+new URLSearchParams({title}),progress); }
+    finally { status.hidden=true; }
+  },()=>{
+    if(route()!=='feed') location.hash='#feed';
+    else refresh();
+    notice('Видео добавлено');
   });
 }
 function editItem(i){
@@ -1406,12 +1453,14 @@ function editItem(i){
    if(kind==='video'){
      const [file]=files;
      if(file && file!==uploadedFile){
-       if(!/\.mp4$/i.test(file.name) && file.type!=='video/mp4') throw Error('Выберите файл MP4.');
-       if(file.size>64*1024*1024) throw Error('Максимальный размер MP4 — 64 МиБ.');
+       validateMp4(file);
        const status=form.querySelector('#video-progress'), progress=status.querySelector('progress');
        progress.removeAttribute('value');
        status.hidden=false;
-       try { uploadedVideo=await uploadVideo(file,data.title,uploadedVideo?.id || i?.id,progress); }
+       const params=new URLSearchParams({title:data.title});
+       const id=uploadedVideo?.id || i?.id;
+       if(id) params.set('item',id);
+       try { uploadedVideo=await uploadMp4(file,modelUrl('/api/videos?'+params),progress); }
        finally { status.hidden=true; }
        uploadedFile=file;
        form.elements.kind.disabled=true;

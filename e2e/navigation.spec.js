@@ -8,6 +8,7 @@ test('desktop groups archive and model links and keeps shortcuts visible', async
   const nav = header.getByRole('navigation');
   await expect(nav.getByRole('link')).toHaveText(['Обзор', 'Задачи']);
   const routes = [
+    ['Видеолента', 'feed', 'Видеолента'],
     ['Материалы', 'library', 'Все материалы'],
     ['Избранное', 'favorites', 'Избранное'],
     ['Карта связей', 'map', 'Карта связей'],
@@ -57,7 +58,7 @@ test.describe('phone', () => {
     const sections = header.getByText('Разделы', { exact: true });
     await expect(nav.getByRole('link')).toHaveCount(0);
     await sections.tap();
-    await expect(nav.getByRole('link')).toHaveCount(8);
+    await expect(nav.getByRole('link')).toHaveCount(9);
     await expect(nav.getByRole('link', { name: 'Гайдлайн' })).toBeInViewport({ ratio: 1 });
     await nav.getByRole('link', { name: 'Материалы' }).tap();
     await page.getByLabel('Перейти в папку').selectOption('folder/prompt');

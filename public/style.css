@@ -560,3 +560,52 @@ form .network-row label:not(.check) { margin:12px 0 0; min-width:0 }
 .spec-md td { border-top:1px solid var(--line) }
 .spec-md>:first-child,.spec-md blockquote>:first-child { margin-top:0 }
 .spec-md>:last-child,.spec-md blockquote>:last-child { margin-bottom:0 }
+
+#feed { max-width: 980px; margin-inline: auto }
+.feed-tools { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 24px; margin-bottom: 18px }
+.feed-tabs { display: flex; align-items: center; flex-wrap: wrap; gap: 4px }
+.feed-tabs a { display: flex; align-items: center; gap: 6px; min-height: 42px; padding: 6px 10px; border-radius: 9px; color: var(--secondary-text); font-size: 13px; font-weight: 550 }
+.feed-tabs a:hover { background: var(--surface) }
+.feed-tabs a[aria-current] { color: var(--iris); background: color-mix(in srgb,var(--iris) 10%,var(--surface)) }
+.feed-tabs span { display: inline-grid; place-items: center; min-width: 20px; padding: 0 4px; background: color-mix(in srgb,currentColor 9%,transparent); border-radius: 20px; font-size: 11px; font-variant-numeric: tabular-nums }
+.feed-counts,.feed-byline,.feed-list small,.feed-swipe { font-size: 13px; color: var(--muted) }
+.feed-counts { font-variant-numeric: tabular-nums }
+.feed-layout { display: grid; grid-template-columns: minmax(0,1.8fr) minmax(0,1fr); align-items: start; gap: 20px }
+.feed-card { min-width: 0; border: 1px solid var(--line); border-radius: 16px; overflow: hidden; background: var(--surface); touch-action: pan-y pinch-zoom }
+.feed-screen { background: #101010 }
+.feed-screen video { display: block; width: 100%; height: clamp(220px,54svh,540px); object-fit: contain }
+.feed-caption { padding: 16px }
+.feed-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px }
+.feed-heading h2,.feed-list strong { overflow-wrap: anywhere }
+.feed-byline { margin-top: 3px; overflow-wrap: anywhere }
+.feed-approved { flex-shrink: 0; padding: 3px 8px; border-radius: 20px; color: var(--mint); background: color-mix(in srgb,var(--mint) 12%,var(--surface)); font-size: 12px }
+.feed-actions { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 10px; margin-top: 14px }
+.feed-actions button { min-height: 44px }
+.feed-actions [data-vote="like"] { color: var(--iris) }
+.feed-actions button[aria-pressed=true] { border-color: currentColor; background: color-mix(in srgb,currentColor 9%,var(--surface)) }
+.feed-actions [data-vote="like"][aria-pressed=true] svg { fill: currentColor }
+.feed-swipe { display: none; text-align: center; margin-top: 9px; font-size: 11px }
+.feed-list { margin: 0; padding: 4px; list-style: none; max-height: min(64svh,630px); overflow: auto; border: 1px solid var(--line); border-radius: 12px; background: var(--surface) }
+.feed-list-label { padding: 7px 9px 3px; color: var(--muted); font-size: 12px; font-weight: 550 }
+.feed-list button { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 56px; padding: 9px; text-align: left; border: 0; border-radius: 8px; background: transparent }
+.feed-list button:hover,.feed-list button[aria-current] { background: color-mix(in srgb,var(--iris) 8%,var(--surface)) }
+.feed-list button:focus-visible { outline-offset: -2px }
+.feed-list strong,.feed-list small { display: block }
+.feed-list strong { font-size: 13px; font-weight: 600 }
+.feed-list small { margin-top: 2px; font-size: 12px; overflow-wrap: anywhere }
+.feed-list-icon { display: grid; place-items: center; width: 34px; height: 34px; flex: none; border-radius: 8px; color: var(--iris); background: color-mix(in srgb,var(--iris) 9%,var(--surface)) }
+.feed-message { margin-bottom: 12px }
+#feed-upload-progress { display: grid; gap: 4px; color: var(--muted); font-size: 13px }
+#feed-upload-progress progress { width: 100%; accent-color: var(--iris) }
+@media(pointer: coarse) {
+  .feed-swipe { display: block }
+}
+@media(max-width: 700px) {
+  .feed-layout { grid-template-columns: minmax(0,1fr); gap: 12px }
+  .feed-screen video { height: clamp(180px,45svh,420px) }
+  .feed-list { max-height: 280px }
+}
+@media(max-width: 360px) {
+  .feed-tabs { gap: 2px }
+  .feed-tabs a { padding-inline: 5px }
+}

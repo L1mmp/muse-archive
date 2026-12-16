@@ -20,6 +20,7 @@ import accounts
 import admin
 import archive
 import board
+import feed
 import metadata
 from common import MIB, ROOT, Problem, require, timestamp, uid
 from updates import Updates
@@ -32,6 +33,7 @@ PUBLIC = {
     "admin.css",
     "social.js",
     "guideline.js",
+    "feed.js",
     "markdown-it.js",
     "markdown-it-LICENSE.txt",
     "inter.woff2",
@@ -54,6 +56,7 @@ LIMITS = {
     "/api/guideline": MIB,
     "/api/admin": 7 * MIB,
     "/api/favorites": 1024,
+    "/api/feed/review": 1024,
     "/api/model": 512 * 1024,
     "/api/models": 512 * 1024,
     "/api/models/trash": 4096,
@@ -201,6 +204,7 @@ class Muse:
         self.vault = archive.Vault(vault)
         self.db = accounts.connect(path)
         board.initialize(self.db)
+        self.feed = feed.Feed(self.db, self.vault.path)
         self.auth = accounts.Auth(self.db, bool(origin))
         self.admin_dir = path.with_name(path.name + ".admin")
         self.stores = {}
@@ -269,10 +273,10 @@ class Muse:
             require(data.keys() == {"confirm"} and data["confirm"] is True, "Подтвердите обновление архива.")
             check()
             return web.json_response(self.updates.queue(), status=202)
-        if method == "GET" or method == "HEAD" and route.startswith("/image/"):
+        if method == "GET" or method == "HEAD" and route.startswith(("/image/", "/api/feed/media/")):
             return await self.get(req, login, model, check)
         require(method == "POST", "Запрос отклонён.", 403)
-        video = route == "/api/videos"
+        video = route in ("/api/videos", "/api/feed/videos")
         meta = re.fullmatch("/api/metadata/(info|preview|apply|restore)", route)
         item = route == "/api/items" or route.startswith("/api/items/")
         if video:
@@ -323,6 +327,10 @@ class Muse:
             return web.json_response(self.vault.catalog(route.endswith("/trash")))
         if route == "/api/tasks":
             return web.json_response(board.tasks(self.db, login))
+        if route == "/api/feed":
+            return web.json_response(self.feed.videos(login))
+        if route.startswith("/api/feed/media/"):
+            return await serve_file(req, self.feed.file(route.removeprefix("/api/feed/media/")))
         if route == "/api/guideline":
             self.vault.record(model)
             return web.json_response(board.guideline(self.db, model))
@@ -346,13 +354,17 @@ class Muse:
 
     async def post(self, req, login, model, check, meta, video):
         route = req.path
+
+        async def upload(file):
+            await receive(req, file)
+            check()
+
+        if route == "/api/feed/videos":
+            result = await self.feed.upload(login, req.query.get("title"), upload)
+            self.events.changed()
+            return web.json_response(result, status=201)
         if meta or video:
             base, _ = self.vault.record(model)
-
-            async def upload(file):
-                await receive(req, file)
-                check()
-
             if video:
                 result = await archive.save_video(base, req.query, upload)
                 self.events.changed()
@@ -389,6 +401,9 @@ class Muse:
         if route == "/api/tasks":
             result = board.save_task(self.db, login, data)
             created = data["action"] == "create"
+        elif route == "/api/feed/review":
+            changed = self.feed.review(login, data)
+            result = {"ok": True}
         elif route == "/api/guideline":
             self.vault.record(model)
             result = board.save_guideline(self.db, model, data)
@@ -442,13 +457,14 @@ async def serve(database):
 def check_installation():
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
+        vault = archive.Vault(root / "vault")
         with closing(accounts.connect(root / "accounts.sqlite")) as db:
             board.initialize(db)
+            require(not feed.Feed(db, vault.path).videos("test"), "Ошибка проверки ленты.")
             require(board.guideline(db, "default")["master"], "Ошибка проверки гайдлайна.")
         store = admin.Store(root / "admin.sqlite")
         revision = admin.run(store, {"action": "state"})["revision"]
         store.write("create", {"first": "test"}, revision)
-        archive.Vault(root / "vault")
         accounts.password_hash("test", "test")
 
 
