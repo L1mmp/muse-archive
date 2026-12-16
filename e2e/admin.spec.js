@@ -31,7 +31,7 @@ test('Archive admin sections and account creation stay in Muse Archive', async (
   await link(page,'Muse Admin').click();
   const nav = page.getByRole('navigation',{name:'Muse Admin'});
   await expect(nav.getByRole('link')).toHaveText([
-    'Аккаунты', 'Каналы и ИИ', 'Расписание', 'Медиа', 'Диалоги', 'Комментарии'
+    'Аккаунты', 'Каналы и ИИ', 'Расписание', 'Медиа', 'Диалоги', 'Комментарии', 'Диагностика'
   ]);
   await button(page,'Добавить аккаунт').click();
   await expect(button(page,'Создать профиль')).toBeVisible();

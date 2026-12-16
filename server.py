@@ -135,6 +135,14 @@ def telegram_path(filename):
     return parts
 
 
+def diagnostic_error(error):
+    """Return a useful import error without storing paths or secrets."""
+    detail = str(error).replace("\r", " ").replace("\n", " ")
+    detail = re.sub(r"(?i)(passcode|password|token|secret)\s*[:=]?\s*[^,; ]+", r"\1=<redacted>", detail)
+    detail = re.sub(r"(?:[A-Za-z]:[\\/]|/)[^\s,;]+", "<path>", detail)
+    return f"{type(error).__name__}: {(detail or 'Без сообщения')[:700]}"
+
+
 async def receive_telegram(req, store, check, revision, passcode):
     """Receive a browser directory upload and import it without exposing its contents."""
     # Keep the temporary path short enough for Windows clients running the
@@ -178,6 +186,7 @@ async def receive_telegram(req, store, check, revision, passcode):
         require(count > 0, "Выберите папку tdata.", 422)
         require(isinstance(revision, str) and revision, "Обновите страницу и повторите импорт.", 409)
         require(isinstance(passcode, str) and len(passcode) <= 256, "Некорректный пароль папки.", 422)
+        store.diagnostic("telegram-upload", f"Получено файлов: {count}; размер: {total} байт")
         check()
         children = list(root.iterdir())
         import_root = children[0] if len(children) == 1 and children[0].is_dir() else root
@@ -187,9 +196,17 @@ async def receive_telegram(req, store, check, revision, passcode):
             user, session = await import_tdata(str(import_root), passcode or None)
         except Exception as error:
             logging.getLogger(__name__).warning("Telegram tdata import failed: %s", type(error).__name__)
+            store.diagnostic("telegram-import", diagnostic_error(error))
             raise Problem(422, "Не удалось импортировать tdata. Проверьте папку и пароль Telegram Desktop.") from error
         check()
-        return admin.register_telegram(store, user, session, revision)
+        result = admin.register_telegram(store, user, session, revision)
+        store.diagnostic("telegram-import", "Импорт завершён успешно")
+        return result
+    except Problem:
+        raise
+    except Exception as error:
+        store.diagnostic("telegram-upload", diagnostic_error(error))
+        raise
     finally:
         shutil.rmtree(root, ignore_errors=True)
 
@@ -410,6 +427,8 @@ class Muse:
             return await self.events.stream(req, check)
         if route == "/api/admin":
             return web.json_response(admin.run(self.store(login), {"action": "state"}))
+        if route == "/api/admin/logs":
+            return web.json_response(self.store(login).diagnostics())
         photo = re.fullmatch(r"/api/admin/photo/([0-9]{1,15})", route)
         if photo:
             mime, raw = self.store(login).photo(int(photo[1]))

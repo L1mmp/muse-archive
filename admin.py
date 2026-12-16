@@ -146,6 +146,12 @@ class Store:
                     session BLOB NOT NULL,
                     connected_at TEXT NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS diagnostics(
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    created_at TEXT NOT NULL,
+                    event TEXT NOT NULL,
+                    detail TEXT NOT NULL
+                );
                 INSERT OR IGNORE INTO settings(id) VALUES(1);
             """)
             db.commit()
@@ -197,6 +203,26 @@ class Store:
             if not row or not row["kind"]:
                 raise Problem(404, "Фото не найдено")
             return "image/" + row["kind"], row["photo"]
+
+    def diagnostic(self, event, detail):
+        with self.transaction() as db:
+            db.execute(
+                "INSERT INTO diagnostics(created_at,event,detail) VALUES(?,?,?)",
+                (datetime.now(timezone.utc).isoformat(), str(event)[:80], str(detail)[:800]),
+            )
+            db.execute(
+                "DELETE FROM diagnostics WHERE id NOT IN "
+                "(SELECT id FROM diagnostics ORDER BY id DESC LIMIT 100)"
+            )
+
+    def diagnostics(self):
+        with self.transaction() as db:
+            return [
+                {"createdAt": row["created_at"], "event": row["event"], "detail": row["detail"]}
+                for row in db.execute(
+                    "SELECT created_at,event,detail FROM diagnostics ORDER BY id DESC LIMIT 100"
+                )
+            ]
 
     def write(self, route, payload, revision, ident=None):
         require(isinstance(payload, dict) and isinstance(revision, str))

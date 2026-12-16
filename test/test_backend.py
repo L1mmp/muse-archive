@@ -168,6 +168,19 @@ class StoreTests(unittest.TestCase):
         with self.assertRaises(Problem):
             server.telegram_path("%2Fetc%2Fpasswd")
 
+    def test_import_diagnostics_are_bounded_and_sanitized(self):
+        store = admin.Store(self.root / "admin.sqlite")
+        store.diagnostic("telegram-import", server.diagnostic_error(ValueError("password=secret /srv/tdata")))
+        row = store.diagnostics()[0]
+        self.assertEqual(row["event"], "telegram-import")
+        self.assertNotIn("secret", row["detail"])
+        self.assertNotIn("/srv/tdata", row["detail"])
+        for number in range(101):
+            store.diagnostic("test", str(number))
+        rows = store.diagnostics()
+        self.assertEqual(len(rows), 100)
+        self.assertEqual(rows[0]["detail"], "100")
+
 
 class UpdateTests(unittest.IsolatedAsyncioTestCase):
     async def test_poller(self):

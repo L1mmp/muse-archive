@@ -60,6 +60,10 @@
 .admin-row:hover { color:var(--iris) }
 .admin-error:not(:empty) { border-radius:9px; padding:10px 12px; margin:10px 0; background:color-mix(in srgb,var(--iris) 10%,transparent); font-size:14px }
 .admin-error,.admin-danger { color:var(--iris) }
+.admin-log-list { display:grid; gap:10px }
+.admin-log-row { padding:12px 0; border-top:1px solid var(--line); overflow-wrap:anywhere }
+.admin-log-row small { display:block; font:11px var(--mono); color:var(--muted) }
+.admin-log-row p { margin:6px 0 0 }
 .admin-track { height:10px; border-radius:5px; position:relative; background:var(--line); overflow:hidden }
 .admin-track i { position:absolute; inset-block:0 }
 .admin-track .active,#admin-content small i.active { background:var(--cyan) }
@@ -90,7 +94,7 @@
 }
 @media(max-width:880px) {
   #admin { grid-template-columns:minmax(0,1fr) }
-  .admin-nav { position:static; grid-template-columns:repeat(6,1fr) }
+  .admin-nav { position:static; grid-template-columns:repeat(4,1fr) }
   .admin-nav a { justify-content:center; text-align:center; flex-direction:column; gap:5px; padding:9px 2px }
   .in-admin .brand { font-size:18px; gap:9px }
   #mode-switch { padding:6px 8px; font-size:12px }

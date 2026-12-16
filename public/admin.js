@@ -3,7 +3,8 @@ export function createAdmin({ api, h, ico, panel, notice, dialog }) {
   const links = [
     ['accounts','Аккаунты','person'], ['channels','Каналы и ИИ','layers'],
     ['schedule','Расписание','checklist'], ['media','Медиа','photo'],
-    ['dialogs','Диалоги','lore'], ['comments','Комментарии','post']
+    ['dialogs','Диалоги','lore'], ['comments','Комментарии','post'],
+    ['diagnostics','Диагностика','lore']
   ];
   const url = (section, id) => '#admin' + (section === 'accounts' ? '' : '/' + section) + (id ? '/' + id : '');
   const name = p => h(p.name);
@@ -134,7 +135,30 @@ export function createAdmin({ api, h, ico, panel, notice, dialog }) {
     else if (section === 'media') media(body);
     else if (section === 'stories') stories(body,profile);
     else if (section === 'dialogs') telegram(body);
+    else if (section === 'diagnostics') diagnostics(body);
     else body.innerHTML = '<div class="admin-box box"><h2>Нет комментариев</h2><p>Загрузка и публикация комментариев в Telegram отключены.</p></div>';
+  }
+
+  async function diagnostics(body) {
+    body.innerHTML = `<div class="admin-box box">
+      <div class="admin-line"><div><h2>Журнал диагностики</h2>
+      <p>Здесь отображаются последние события импорта tdata. Сеансы, пароли и содержимое файлов не записываются.</p></div>
+      <button class="secondary" id="admin-logs-refresh">Обновить</button></div>
+      <div id="admin-logs" class="admin-log-list"><p>Загрузка…</p></div></div>`;
+    const list = $('#admin-logs');
+    const load = async () => {
+      list.innerHTML = '<p>Загрузка…</p>';
+      try {
+        const rows = await api('/api/admin/logs', undefined, {useModel:false});
+        list.innerHTML = rows.length ? rows.map(row => `<div class="admin-log-row">
+          <small>${h(row.createdAt)} · ${h(row.event)}</small><p>${h(row.detail)}</p></div>`).join('')
+          : '<p class="empty">Журнал пока пуст.</p>';
+      } catch (e) {
+        list.innerHTML = `<div class="admin-error" role="alert">${h(e.message)}</div>`;
+      }
+    };
+    $('#admin-logs-refresh').onclick = load;
+    load();
   }
 
   function popup(heading, fields) {
