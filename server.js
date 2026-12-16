@@ -474,6 +474,10 @@ const server = http.createServer({ requestTimeout: 120000 }, async (req, res) =>
       }
       if (route === '/api/models') return reply(200, listModels());
       if (route === '/api/tasks') return reply(200, auth.tasks.list(sessionLogin));
+      if (route === '/api/guideline') {
+        modelDirectory(modelId);
+        return reply(200, auth.guideline.view(modelId));
+      }
       if (route === '/api/models/trash') return reply(200, listModels(true));
       if (route === '/api/vault') {
         const base = modelDirectory(modelId);
@@ -484,7 +488,7 @@ const server = http.createServer({ requestTimeout: 120000 }, async (req, res) =>
         });
       }
       let file;
-      if (['/', '/style.css', '/app.js', '/social.js', '/inter.woff2', '/Inter-LICENSE.txt'].includes(route)) file = path.join(root, 'public', route === '/' ? 'index.html' : route.slice(1));
+      if (['/', '/style.css', '/app.js', '/social.js', '/guideline.js', '/markdown-it.js', '/markdown-it-LICENSE.txt', '/inter.woff2', '/Inter-LICENSE.txt'].includes(route)) file = path.join(root, 'public', route === '/' ? 'index.html' : route.slice(1));
       else if (route.startsWith('/image/')) {
         const [id, ...parts] = route.slice(7).split('/');
         const base = modelDirectory(modelId);
@@ -523,7 +527,7 @@ const server = http.createServer({ requestTimeout: 120000 }, async (req, res) =>
     }
     const itemRoute = route === '/api/items' || route.startsWith('/api/items/');
     const trashRoute = route === '/api/models/trash' || route === '/api/models/restore';
-    if (!itemRoute && !videoRoute && !trashRoute && !metaAction && route !== '/api/model' && route !== '/api/models' && route !== '/api/favorites' && route !== '/api/tasks') fail(404, 'Материал не найден.');
+    if (!itemRoute && !videoRoute && !trashRoute && !metaAction && route !== '/api/model' && route !== '/api/models' && route !== '/api/favorites' && route !== '/api/tasks' && route !== '/api/guideline') fail(404, 'Материал не найден.');
     if (updateBusy(readUpdateState().status)) {
       res.setHeader('Retry-After', '5');
       fail(503, 'Архив обновляется. Повторите сохранение через несколько секунд.');
@@ -537,6 +541,14 @@ const server = http.createServer({ requestTimeout: 120000 }, async (req, res) =>
     }
     archiveWritesInProgress++;
     writesArchive = true;
+    if (route === '/api/guideline') {
+      const data = await json(req, 1024 * 1024);
+      if (!auth.hasSession(req)) fail(401, 'Войдите в архив.');
+      modelDirectory(modelId);
+      const result = auth.guideline.save(modelId, data);
+      notifyArchiveChanged();
+      return reply(200, result);
+    }
     if (route === '/api/tasks') {
       const data = await json(req, 64 * 1024);
       if (!auth.hasSession(req)) fail(401, 'Войдите в архив.');

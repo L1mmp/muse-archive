@@ -1,5 +1,44 @@
+import { mountGuideline } from './guideline.js';
+import MarkdownIt from './markdown-it.js';
 import { networks, profileUrl } from './social.js';
 const $ = s => document.querySelector(s);
+const markdown = new MarkdownIt({ html:false, breaks:true });
+markdown.validateLink = url => /^https?:\/\//i.test(url);
+markdown.renderer.rules.link_open = (tokens, index, options, env, renderer) => {
+  tokens[index].attrSet('target','_blank');
+  tokens[index].attrSet('rel','noopener noreferrer');
+  return renderer.renderToken(tokens,index,options);
+};
+// Remote images in private model notes should only load on explicit navigation.
+markdown.renderer.rules.image = (tokens, index) => {
+  const image = tokens[index];
+  return `<a href="${h(image.attrGet('src'))}" target="_blank" rel="noopener noreferrer">${h(image.content || 'Открыть изображение')}</a>`;
+};
+markdown.renderer.rules.table_open = () => '<div class="spec-table"><table>';
+markdown.renderer.rules.table_close = () => '</table></div>';
+function specSummary(body) {
+  const fragment = document.createElement('template');
+  fragment.innerHTML = markdown.render(body);
+  return fragment.content.textContent.replace(/\s+/g,' ').trim().slice(0,500);
+}
+function specPreview() {
+  const area = $('#form textarea[name=body]');
+  const label = area.closest('label');
+  label.insertAdjacentHTML('beforebegin',`<div class="spec-tools"><span>Markdown</span>
+    <button class="secondary" type="button" aria-pressed="false">Предпросмотр</button></div>`);
+  label.insertAdjacentHTML('afterend','<article class="spec-md spec-preview" hidden></article>');
+  const button = label.previousElementSibling.querySelector('button');
+  const preview = label.nextElementSibling;
+  button.onclick = () => {
+    const show = preview.hidden;
+    preview.hidden = !show;
+    label.hidden = show;
+    button.setAttribute('aria-pressed',String(show));
+    button.textContent = show ? 'Вернуться к тексту' : 'Предпросмотр';
+    if(show) preview.innerHTML = markdown.render(area.value) || '<p>Здесь появится описание модели.</p>';
+    else area.focus();
+  };
+}
 const h = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const paths = {
   trash:'M3 6h18M9 6V3h6v3m-10 0 1 15h12l1-15m-9 4v7m4-7v7',
@@ -100,6 +139,7 @@ function load(live=false){
     $('.masthead').hidden=false;
     if(initial || changed || !live) render(!initial);
     else if(route()==='tasks') await refreshTasks();
+    else if(route()==='guideline') await $('#guideline')?.refresh();
     else if(favoritesChanged) refreshFavorites();
     else if(route()==='models' || route()==='trash') catalogue();
     if(changed) $('#query')?.dispatchEvent(new Event('input'));
@@ -210,7 +250,7 @@ function navigation() {
   $('.brand').href=emptyArchive?'#models':'#overview';
   const section = route().split('/')[0];
   const active = ['folder','item'].includes(section) ? 'library' : section;
-  const tabs = emptyArchive ? {models:'Модели',tasks:'Задачи'} : { overview:'Обзор', tasks:'Задачи', guide:'Чеклист', map:'Карта связей', library:'Материалы', favorites:'Избранное', spec:'Мастер-спека' };
+  const tabs = emptyArchive ? {models:'Модели',tasks:'Задачи'} : { overview:'Обзор', tasks:'Задачи', guide:'Чеклист', guideline:'Гайдлайн', map:'Карта связей', library:'Материалы', favorites:'Избранное', spec:'Мастер-спека' };
   $('#tabs').innerHTML = Object.entries(tabs).map(([id,title]) => `<a href="#${id}" ${id===active?'aria-current="page"':''}>${title}</a>`).join('');
   $('#project span').textContent = model.name || 'Модели';
   $('#project').setAttribute('aria-label','Переключить модель. '+(model.name || 'Все модели'));
@@ -369,6 +409,7 @@ function socialLinks(record, compact=false) {
 }
 
 function socialFields(values={}) {
+  specPreview();
   const box=document.createElement('section');
   box.className='social-editor';
   box.innerHTML=`<strong>Соцсети и сайт</strong><p>Выберите площадку и вставьте @ник или ссылку.</p>
@@ -547,7 +588,7 @@ function overview(){
   return `<section class="profile">
     <div class="profile-copy">
       <a class="eyebrow" href="#models">Модели ${ico('right',12)} Профиль</a>
-      <h1>${h(model.name)}</h1>${model.body?`<p>${h(model.body)}</p>`:''}
+      <h1>${h(model.name)}</h1>${model.body?`<p>${h(specSummary(model.body))}</p>`:''}
       <div class="networks profile-socials">${socialLinks(model)}<button class="network" id="edit-socials">${ico(Object.keys(model.socials||{}).length?"pen":"plus",14)}Соцсети</button></div><div class="profile-actions">${addButton()}<a class="secondary" href="#spec">Мастер-спека ${ico('arrow',15)}</a></div>
       <div class="metrics">${stats.map(([url,label,value])=>`<a href="#${url}"><span>${label}</span><strong>${value}</strong></a>`).join('')}</div>
     </div>
@@ -819,11 +860,19 @@ function render(live=false){
      </div><span id="task-progress" role="status"></span></div>
      <div id="board"><p class="empty">Загружаем задачи…</p></div>`;
  }
+ else if(r==='guideline'){
+   document.title='Гайдлайн · Muse Archive';
+   if(live && $('#guideline')) return $('#guideline').refresh();
+   $('#main').innerHTML='<div id="guideline"></div>';
+   mountGuideline($('#guideline'), {api,h,ico,panel,submit,footer,notice,markdown,modelName:()=>model.name});
+   syncVideoPreviews();
+   return;
+ }
  else if(r==='guide'){document.title='Чеклист · Muse Archive';guide(live);return;}
  else if(r==='overview'){title='Обзор архива';html=overview();}
  else if(r==='map'){
  title='Карта модели';html=pageHead('Карта связей',addButton())+`<section class="graphsection"><div class="graphframe"><div class="graphinfo"><b></b> ${items.length+1} узлов</div><div id="viewport"><div id="paper"></div></div><div class="controls"><button id="minus" aria-label="Уменьшить">${ico('minus',15)}</button><span id="scale"></span><button id="plus" aria-label="Увеличить">${ico('plus',15)}</button><button id="fit" title="Вписать граф" aria-label="Вписать граф">${ico('fit',15)}</button></div></div></section>`;
- }else if(r==='spec'){title='Мастер-спека';html=`<div class="detail"><div class="detail-head">${ico('spec')}<small>Мастер-спека</small>${editButton}${addButton()}</div><h1>${h(model.name)}</h1>${socialLinks(model)}<p class="bodytext">${h(model.body)}</p></div>${heading('Мастер-промпты')}${cards(items.filter(i=>i.kind==='prompt'))}${heading('Референсы и лор')}${cards(items.filter(i=>['photo','lore'].includes(i.kind)))}`;
+ }else if(r==='spec'){title='Мастер-спека';html=`<div class="detail"><div class="detail-head">${ico('spec')}<small>Мастер-спека</small>${editButton}${addButton()}</div><h1>${h(model.name)}</h1>${socialLinks(model)}<article class="spec-md">${markdown.render(model.body || "")}</article></div>${heading('Мастер-промпты')}${cards(items.filter(i=>i.kind==='prompt'))}${heading('Референсы и лор')}${cards(items.filter(i=>['photo','lore'].includes(i.kind)))}`;
  }else if(r.startsWith('item/')&&i){title=i.title;if(!sameVideo)html=detail(i);}
  else if(r==='library'||r==='favorites'||(r.startsWith('folder/')&&types[id])){
    title=r==='library'?'Все материалы':r==='favorites'?'Избранное':types[id][0];
