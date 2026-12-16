@@ -1,4 +1,5 @@
 import { fileURLToPath } from 'node:url';
+import { readFile } from 'node:fs/promises';
 import { test, expect, signIn } from './fixture.js';
 
 const clip = fileURLToPath(new URL('./fixtures/clip.mp4', import.meta.url));
@@ -12,16 +13,21 @@ async function upload(page, title) {
   await expect(form).toBeHidden();
 }
 
-async function swipe(page, right) {
+async function swipe(page, direction) {
   const player = page.locator('#feed video');
   await player.scrollIntoViewIfNeeded();
   const { x, y, width, height } = await player.boundingBox();
-  const point = fraction => ({ x: Math.round(x + width * fraction), y: Math.round(y + height / 2) });
+  const vertical = direction === 'up' || direction === 'down';
+  const start = direction === 'right' || direction === 'down' ? .25 : .75;
+  const point = fraction => ({
+    x: Math.round(x + width * (vertical ? .5 : fraction)),
+    y: Math.round(y + height * (vertical ? fraction : .5))
+  });
   const session = await page.context().newCDPSession(page);
   try {
-    await session.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [point(right ? .2 : .8)] });
+    await session.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [point(start)] });
     await session.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [point(.5)] });
-    await session.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [point(right ? .8 : .2)] });
+    await session.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [point(1 - start)] });
     await session.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
   } finally { await session.detach(); }
 }
@@ -64,7 +70,7 @@ test('both members can upload, watch, swipe and approve in the shared feed', asy
     await expect(page.getByRole('heading', { name: 'Ролик первого' })).toBeVisible();
     await page.getByRole('link', { name: 'К оценке 1' }).click();
 
-    await swipe(page, true);
+    await swipe(page, 'right');
     await expect(page.getByText('Все видео оценены')).toBeVisible();
     await page.getByRole('link', { name: 'Approve 0' }).click();
     await expect(page.getByText('Видео появится здесь, когда вы оба поставите лайк')).toBeVisible();
@@ -77,7 +83,7 @@ test('both members can upload, watch, swipe and approve in the shared feed', asy
     await expect(page.getByRole('link', { name: 'К оценке 1' })).toBeVisible();
     await page.getByRole('link', { name: 'К оценке 1' }).click();
     await expect(page.getByRole('heading', { name: 'Ролик второго' })).toBeVisible();
-    await swipe(page, false);
+    await swipe(page, 'left');
     await expect(page.getByText('Все видео оценены')).toBeVisible();
     await page.reload();
     await page.getByRole('link', { name: 'Просмотренные 2' }).click();
@@ -89,4 +95,67 @@ test('both members can upload, watch, swipe and approve in the shared feed', asy
     await expect(page.getByRole('link', { name: 'Approve 0' })).toBeVisible();
     await expect(partner.getByRole('link', { name: 'Approve 0' })).toBeVisible();
   } finally { await context.close(); }
+});
+
+test('batch retry keeps successful files and vertical swipes only switch clips', async ({ page }) => {
+  await signIn({ page });
+  await page.getByRole('link', { name: 'Видеолента' }).tap();
+  await page.getByRole('button', { name: 'Добавить видео' }).tap();
+  const dialog = page.getByRole('dialog');
+  const buffer = await readFile(clip);
+  const attempts = [];
+  await page.route('**/api/feed/videos?*', async route => {
+    const title = new URL(route.request().url()).searchParams.get('title');
+    attempts.push(title);
+    if (attempts.length === 2) {
+      // The server accepted this file but the browser lost the response.
+      expect((await route.fetch()).ok()).toBeTruthy();
+      await route.abort();
+    } else await route.continue();
+  });
+  await dialog.getByLabel('Файл MP4').setInputFiles(['Первый', 'Второй', 'Третий'].map(name => ({
+    name: name + '.mp4', mimeType: 'video/mp4', buffer
+  })));
+  await dialog.getByRole('button', { name: 'Загрузить (3)' }).tap();
+  await expect(dialog.getByRole('alert')).toContainText('Загружено 2 из 3');
+  await dialog.getByRole('button', { name: 'Повторить для остальных' }).tap();
+  await expect(dialog).toBeHidden();
+  expect(attempts).toEqual(['Первый', 'Второй', 'Третий', 'Второй']);
+  await expect(page.locator('.feed-list button')).toHaveCount(3);
+  await page.reload();
+  const title = page.locator('#feed h2');
+  await expect(title).toHaveText('Третий');
+  await swipe(page, 'up');
+  await expect(title).toHaveText('Второй');
+  await expect.poll(() => page.locator('#feed video').evaluate(player => !player.paused)).toBe(true);
+  await swipe(page, 'down');
+  await expect(title).toHaveText('Третий');
+  await expect(page.getByRole('link', { name: 'К оценке 3' })).toBeVisible();
+  await page.getByRole('button', { name: 'Лайк', exact: true }).tap();
+  await expect(title).toHaveText('Второй');
+  await expect(page.getByRole('link', { name: 'К оценке 2' })).toBeVisible();
+});
+
+test.describe('desktop player', () => {
+  test.use({ viewport: { width: 1280, height: 800 }, isMobile: false, hasTouch: false });
+
+  test('keyboard, playback controls and fullscreen exit after the final vote', async ({ page }) => {
+    await signIn({ page });
+    await page.getByRole('link', { name: 'Видеолента' }).click();
+    await upload(page, 'Ролик');
+    await page.getByRole('button', { name: 'Воспроизвести' }).click();
+    const video = page.locator('#feed video');
+    await expect.poll(() => video.evaluate(player => !player.paused)).toBe(true);
+    await page.getByRole('button', { name: 'Включить звук' }).click();
+    expect(await video.evaluate(player => player.muted)).toBe(false);
+    await page.getByRole('button', { name: 'На весь экран' }).click();
+    await expect(page.locator('.feed-card:fullscreen')).toBeVisible();
+    await page.getByRole('slider').press('ArrowRight');
+    await expect(page.getByRole('link', { name: 'К оценке 1' })).toBeAttached();
+    await page.getByRole('button', { name: 'Выключить звук' }).press('ArrowLeft');
+    await expect(page.getByText('Все видео оценены')).toBeVisible();
+    await expect(page.locator(':fullscreen')).toHaveCount(0);
+    await page.getByRole('link', { name: 'Просмотренные 1' }).click();
+    await expect(page.getByRole('button', { name: 'Дизлайк', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  });
 });

@@ -56,6 +56,12 @@ const paths = {
   post:'M5 3h11l3 3v15H5z M8 10h8m-8 4h8m-8 3h5',
   idea:'M9 17c0-3-4-4-4-8a7 7 0 0114 0c0 4-4 5-4 8z M10 21h4',
   video:'M3 6h12v13H3z M15 10l6-3v11l-6-3',
+  reels:'M6 3h12a3 3 0 0 1 3 3v12a3 3 0 0 1-3 3H6a3 3 0 0 1-3-3V6a3 3 0 0 1 3-3ZM3 8h18M8 3l3 5m3-5 3 5m-7 3.5 5 3-5 3z',
+  sound:'M3 9h4l5-4v14l-5-4H3z M16 8q4 4 0 8m3-11q6 7 0 14',
+  mute:'M3 9h4l5-4v14l-5-4H3z M16 10l5 5m0-5-5 5',
+  expand:'M9 4H4v5m11-5h5v5M4 15v5h5m6 0h5v-5',
+  up:'m6 15 6-6 6 6',
+  down:'m6 9 6 6 6-6',
   play:'M9 5l11 7-11 7z',
   refresh:'M20 5v5h-5 M20 10a8 8 0 1 0 .1 4',
   spec:'M5 4h14v17H5z M9 4v17m3-12h4m-4 4h4',
@@ -256,10 +262,11 @@ function showLogin(){
 const shortcuts = [['overview','Обзор','grid'], ['tasks','Задачи','tasks']];
 const sectionGroups = [
   ['', shortcuts],
-  ['Архив', [['feed','Видеолента','video'], ['library','Материалы','folder'], ['favorites','Избранное','heart'], ['map','Карта связей','map']]],
+  ['Архив', [['library','Материалы','folder'], ['favorites','Избранное','heart'], ['map','Карта связей','map']]],
   ['Работа с моделью', [['spec','Мастер-спека','spec'], ['guide','Чеклист генерации','checklist'], ['guideline','Гайдлайн','lore']]]
 ];
 $('#sections').insertAdjacentHTML('beforebegin',shortcuts.map(([id,text])=>`<a href="#${id}">${text}</a>`).join(''));
+$('#sections').insertAdjacentHTML('beforebegin',`<a href="#feed" aria-label="Видеолента" title="Видеолента">${ico('reels',20)}<span>Видеолента</span></a>`);
 $('#sections .menu-panel').innerHTML=sectionGroups.map(([label,links])=>
   `<div class="${label?'menu-group':'mobile-links'}">
     ${label?`<strong>${label}</strong>`:''}
@@ -915,7 +922,7 @@ function render(live=false){
    document.title='Видеолента · Muse Archive';
    if(feed?.section===route() && $('#feed')) return feed.refresh();
    $('#main').innerHTML='<section id="feed"></section>';
-   feed=mountFeed($('#feed'),{section:route(),api,h,ico,upload:uploadFeedVideo,notice});
+   feed=mountFeed($('#feed'),{section:route(),api,h,ico,upload:uploadFeedVideo,notice,syncVideoPreviews});
    syncVideoPreviews();
    return;
  }
@@ -1396,26 +1403,78 @@ function validateMp4(file){
   if(file.size>64*1024*1024) throw Error('Максимальный размер MP4 — 64 МиБ.');
 }
 function uploadFeedVideo(refresh){
-  panel('Добавить видео',`<form id="form">
-    <label>Файл MP4 (до 64 МиБ)<input type="file" name="video" accept="video/mp4,.mp4" required></label>
-    <label>Название<input name="title" maxlength="160" placeholder="По умолчанию — имя файла"></label>
-    <div id="feed-upload-progress" hidden>Загружаем видео… <progress aria-label="Ход загрузки"></progress></div>
+  $('.feed-screen video')?.pause();
+  panel('Добавить видео',`<form id="form" class="feed-upload">
+    <label>Файл MP4 или несколько файлов
+      <input type="file" name="video" accept="video/mp4,.mp4" multiple required>
+      <small>До 64 МиБ на ролик</small>
+    </label>
+    <label hidden>Название<input name="title" maxlength="160" placeholder="По умолчанию — имя файла"></label>
+    <ul class="feed-files" hidden></ul>
+    <div id="feed-upload-progress" hidden>
+      <span role="status"></span><progress aria-label="Ход загрузки"></progress>
+    </div>
     <div id="error" role="alert"></div><div class="formfoot"><button class="primary" type="submit">Загрузить</button></div>
   </form>`);
+  const form=$('#form');
+  const picker=form.elements.video;
+  const title=form.elements.title;
+  const files=form.querySelector('.feed-files');
+  const button=form.querySelector('[type=submit]');
   const status=$('#feed-upload-progress');
   const progress=status.querySelector('progress');
-  submit(async data=>{
-    const file=data.get('video');
-    validateMp4(file);
-    const title=data.get('title').trim() || file.name.replace(/\.mp4$/i,'').trim().slice(0,160);
-    progress.removeAttribute('value');
+  const label=status.querySelector('span');
+  let batch=[];
+  picker.onchange=()=>{
+    batch=Array.from(picker.files,file=>({file,key:crypto.randomUUID(),done:false}));
+    title.closest('label').hidden=batch.length!==1;
+    files.hidden=!batch.length;
+    files.innerHTML=batch.map(({file})=>`<li><span>${h(file.name)}</span><small>В очереди</small></li>`).join('');
+    status.hidden=true;
+    button.textContent=batch.length>1 ? 'Загрузить ('+batch.length+')' : 'Загрузить';
+    form.querySelector('#error').textContent='';
+  };
+  submit(async ()=>{
+    const generation=authGeneration;
+    picker.disabled=title.disabled=true;
     status.hidden=false;
-    try { return await uploadMp4(file,'/api/feed/videos?'+new URLSearchParams({title}),progress); }
-    finally { status.hidden=true; }
+    let completed=batch.filter(item=>item.done).length;
+    try {
+      for(const [index,item] of batch.entries()){
+        if(item.done) continue;
+        if(!dialog.open || form!==$('#form') || generation!==authGeneration) throw Error('Загрузка остановлена.');
+        const row=files.children[index];
+        const state=row.querySelector('small');
+        row.dataset.state='loading';
+        state.textContent='Загрузка…';
+        label.textContent=`Загружено ${completed} из ${batch.length} · ${item.file.name}`;
+        progress.removeAttribute('value');
+        try {
+          validateMp4(item.file);
+          const custom=batch.length===1 ? title.value.trim() : '';
+          const name=custom || item.file.name.replace(/\.mp4$/i,'').trim().slice(0,160) || 'Видео';
+          const params=new URLSearchParams({title:name,uploadKey:item.key});
+          await uploadMp4(item.file,'/api/feed/videos?'+params,progress);
+          item.done=true;
+          completed++;
+          row.dataset.state='done';
+          state.textContent='Готово';
+        } catch(error) {
+          if(error.status===401) throw error;
+          row.dataset.state='failed';
+          state.textContent=error.message;
+        }
+      }
+      if(completed<batch.length){
+        status.hidden=true;
+        button.textContent='Повторить для остальных';
+        throw Error(`Загружено ${completed} из ${batch.length}. Проверьте ошибки в списке.`);
+      }
+    } finally { picker.disabled=title.disabled=false; }
   },()=>{
     if(route()!=='feed') location.hash='#feed';
     else refresh();
-    notice('Видео добавлено');
+    notice(batch.length===1?'Видео добавлено':`Загружено видео: ${batch.length}`);
   });
 }
 function editItem(i){
@@ -1490,6 +1549,7 @@ function editItem(i){
 const shortcut = /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘ K' : 'Ctrl K';
 $('#find').innerHTML=ico('search',15)+'<span>Поиск</span><kbd>'+shortcut+'</kbd>';
 window.addEventListener('keydown',event=>{
+  if(feed && !dialog.open && !$('.menu[open]')) feed.onKey(event);
   if(!inAdmin() && !emptyArchive && !$('.masthead').hidden && (event.metaKey||event.ctrlKey)&&(event.code==='KeyK'||event.key.toLowerCase()==='k')){
     event.preventDefault();
     if(!dialog.open)search();

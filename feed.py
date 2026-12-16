@@ -2,6 +2,7 @@
 
 import tempfile
 from pathlib import Path
+from uuid import NAMESPACE_URL, uuid5
 
 from archive import UUID, is_mp4, text
 from common import require, timestamp, uid
@@ -47,13 +48,20 @@ class Feed:
             """, (login,))
         ]
 
-    async def upload(self, login, title, receive):
+    async def upload(self, login, title, receive, upload_key=None):
         title = text(title, 160)
         require(title, "Добавьте название.")
-        ident = uid()
+        if upload_key is None:
+            ident = uid()
+        else:
+            require(UUID.fullmatch(upload_key), "Некорректный идентификатор загрузки.")
+            # A retry after a lost response must refer to the same user's original upload.
+            ident = str(uuid5(NAMESPACE_URL, f"muse-feed/{login}/{upload_key}"))
         with tempfile.TemporaryDirectory(prefix=".stage-", dir=self.directory) as directory:
             file = Path(directory) / "upload.mp4"
             await receive(file)
+            if self.db.execute("SELECT 1 FROM feed_videos WHERE id = ?", (ident,)).fetchone():
+                return {"id": ident}
             require(is_mp4(file), "Файл не соответствует формату MP4.")
             destination = file.rename(self.directory / (ident + ".mp4"))
             try:

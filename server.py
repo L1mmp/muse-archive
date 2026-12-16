@@ -7,10 +7,13 @@ import json
 import logging
 import os
 import re
+import shutil
 import sqlite3
 import tempfile
+import uuid
 from contextlib import closing, suppress
 from pathlib import Path
+from pathlib import PurePosixPath
 
 from aiohttp import web
 from dotenv import load_dotenv
@@ -62,6 +65,9 @@ LIMITS = {
     "/api/models/trash": 4096,
     "/api/models/restore": 4096,
 }
+TELEGRAM_UPLOAD_LIMIT = 512 * MIB
+TELEGRAM_MAX_FILES = 20000
+TELEGRAM_MAX_PATH = 512
 
 
 def normalize_origin(raw):
@@ -109,6 +115,78 @@ async def body(request, limit):
         raise Problem(400, "Не удалось прочитать данные.") from None
     require(isinstance(data, dict))
     return data
+
+
+def telegram_path(filename):
+    raw = str(filename or "").replace("\\", "/")
+    path = PurePosixPath(raw)
+    require(
+        raw and not path.is_absolute() and ".." not in path.parts and "\0" not in raw
+        and all(":" not in part for part in path.parts),
+        "Некорректный файл tdata.",
+        400,
+    )
+    parts = tuple(part for part in path.parts if part not in ("", "."))
+    require(parts and len(raw) <= TELEGRAM_MAX_PATH, "Некорректный файл tdata.", 400)
+    return parts
+
+
+async def receive_telegram(req, store, check, revision, passcode):
+    """Receive a browser directory upload and import it without exposing its contents."""
+    root = store.telegram_upload_root / (".upload-" + uuid.uuid4().hex)
+    root.mkdir(mode=0o700, parents=True, exist_ok=False)
+    count = 0
+    total = 0
+    seen = set()
+    try:
+        reader = await req.multipart()
+        async for part in reader:
+            if part.name == "revision":
+                revision = (await part.text()).strip()
+                continue
+            if part.name == "passcode":
+                passcode = await part.text()
+                require(len(passcode) <= 256, "Некорректный пароль папки.", 422)
+                continue
+            if part.name != "files" or not part.filename:
+                continue
+            parts = telegram_path(part.filename)
+            relative = "/".join(parts)
+            require(relative not in seen, "Папка tdata содержит повторяющийся файл.", 400)
+            seen.add(relative)
+            count += 1
+            require(count <= TELEGRAM_MAX_FILES, "В папке tdata слишком много файлов.", 413)
+            target = root.joinpath(*parts)
+            target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            with target.open("xb") as output:
+                while True:
+                    chunk = await part.read_chunk(128 * 1024)
+                    if not chunk:
+                        break
+                    total += len(chunk)
+                    require(total <= TELEGRAM_UPLOAD_LIMIT, "Папка tdata слишком большая.", 413)
+                    output.write(chunk)
+            try:
+                target.chmod(0o600)
+            except OSError:
+                pass
+        require(count > 0, "Выберите папку tdata.", 422)
+        require(isinstance(revision, str) and revision, "Обновите страницу и повторите импорт.", 409)
+        require(isinstance(passcode, str) and len(passcode) <= 256, "Некорректный пароль папки.", 422)
+        check()
+        children = list(root.iterdir())
+        import_root = children[0] if len(children) == 1 and children[0].is_dir() else root
+        try:
+            from telegram_import import import_tdata
+
+            user, session = await import_tdata(str(import_root), passcode or None)
+        except Exception as error:
+            logging.getLogger(__name__).warning("Telegram tdata import failed: %s", type(error).__name__)
+            raise Problem(422, "Не удалось импортировать tdata. Проверьте папку и пароль Telegram Desktop.") from error
+        check()
+        return admin.register_telegram(store, user, session, revision)
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
 
 
 def video_range(header, size):
@@ -276,10 +354,13 @@ class Muse:
         if method == "GET" or method == "HEAD" and route.startswith(("/image/", "/api/feed/media/")):
             return await self.get(req, login, model, check)
         require(method == "POST", "Запрос отклонён.", 403)
+        telegram = route == "/api/admin/telegram"
         video = route in ("/api/videos", "/api/feed/videos")
         meta = re.fullmatch("/api/metadata/(info|preview|apply|restore)", route)
         item = route == "/api/items" or route.startswith("/api/items/")
-        if video:
+        if telegram:
+            require(req.content_type == "multipart/form-data", "Выберите папку tdata.", 415)
+        elif video:
             require(req.content_type == "video/mp4", "Выберите файл MP4.", 415)
         else:
             content_type = "application/octet-stream" if meta and meta[1] == "preview" else "application/json"
@@ -291,14 +372,14 @@ class Muse:
             else:
                 self.auth.logout(req, response)
             return response
-        require(route in LIMITS or video or meta or item, "Материал не найден.", 404)
+        require(route in LIMITS or telegram or video or meta or item, "Материал не найден.", 404)
         if route == "/api/admin":
             require(req.headers.get("Origin") == origin, "Запрос отклонён.", 403)
         if self.updates.busy(self.updates.state()):
             raise Problem(
                 503, "Архив обновляется. Повторите сохранение через несколько секунд.", **{"Retry-After": "5"}
             )
-        upload = bool(item or video or meta)
+        upload = bool(item or video or meta or telegram)
         if upload and self.updates.uploading:
             raise Problem(503, "Архив обрабатывает другую загрузку. Попробуйте позже.", **{"Retry-After": "5"})
         if upload:
@@ -359,8 +440,15 @@ class Muse:
             await receive(req, file)
             check()
 
+        if route == "/api/admin/telegram":
+            # Multipart is consumed by receive_telegram; the secret session is
+            # never sent back to the browser or written to request logs.
+            result = await receive_telegram(req, self.store(login), check, "", "")
+            self.events.changed()
+            return web.json_response(result, status=201)
+
         if route == "/api/feed/videos":
-            result = await self.feed.upload(login, req.query.get("title"), upload)
+            result = await self.feed.upload(login, req.query.get("title"), upload, req.query.get("uploadKey"))
             self.events.changed()
             return web.json_response(result, status=201)
         if meta or video:
@@ -436,7 +524,7 @@ async def headers(request, response):
 async def serve(database):
     vault = Path(os.getenv("MODEL_VAULT_DIR") or ROOT / "vault").resolve()
     muse = Muse(database, vault, normalize_origin(os.getenv("MUSE_PUBLIC_ORIGIN")))
-    app = web.Application(client_max_size=65 * MIB, handler_args={"auto_decompress": False})
+    app = web.Application(client_max_size=TELEGRAM_UPLOAD_LIMIT + 16 * MIB, handler_args={"auto_decompress": False})
     app.on_response_prepare.append(headers)
     app.router.add_route("*", "/{path:.*}", muse.handle)
     runner = web.AppRunner(app, access_log=None, shutdown_timeout=2)

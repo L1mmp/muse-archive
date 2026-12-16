@@ -4,61 +4,174 @@ const VIEWS = {
   approve: { hash: '#feed/approve', label: 'Approve', empty: 'Видео появится здесь, когда вы оба поставите лайк' }
 };
 const date = new Intl.DateTimeFormat('ru-RU', { day: 'numeric', month: 'short' });
+const mediaUrl = id => '/api/feed/media/' + encodeURIComponent(id);
+const clock = seconds => Math.floor(seconds / 60) + ':' + String(Math.floor(seconds % 60)).padStart(2, '0');
 
-export function mountFeed(root, { section, api, h, ico, upload, notice }) {
+export function mountFeed(root, { section, api, h, ico, upload, notice, syncVideoPreviews }) {
   const view = section === 'feed/watched' ? 'watched' : section === 'feed/approve' ? 'approve' : 'queue';
   const $ = selector => root.querySelector(selector);
   const call = (path, data) => api(path, data, { useModel: false });
   let videos = [];
+  let list = [];
   let selection;
   let request = 0;
   let loaded = false;
   let voting = false;
+  let muted = true;
   let listMarkup = '';
+  let gesture;
   const recording = new Set();
+  const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
   root.innerHTML = `
-    <div class="pagehead">
-      <h1>Видеолента</h1>
-      <button class="primary" type="button" data-feed-upload>${ico('plus', 16)}Добавить видео</button>
-    </div>
     <div class="feed-tools">
+      <div class="pagehead">
+        <h1>Видеолента</h1>
+        <button class="primary" type="button" data-feed-upload>${ico('plus', 16)}Добавить видео</button>
+      </div>
       <nav class="feed-tabs" aria-label="Разделы видеоленты">
         ${Object.entries(VIEWS).map(([id, tab]) => `<a href="${tab.hash}" ${id === view ? 'aria-current="page"' : ''}>
-          ${tab.label}<span data-count="${id}" hidden></span></a>`).join('')}
+          ${tab.label} <span data-count="${id}" hidden></span></a>`).join('')}
       </nav>
       <p class="feed-counts" role="status"></p>
     </div>
-    <p class="feed-message empty" role="status">Загружаем видео…</p>
-    <button class="secondary feed-retry" type="button" hidden>Повторить</button>
-    <div class="feed-layout" hidden>
-      <article class="feed-card">
-        <div class="feed-screen"></div>
-        <div class="feed-caption">
-          <div class="feed-heading">
-            <div><h2 tabindex="-1"></h2><p class="feed-byline"></p></div>
-            <span class="feed-approved" hidden>2 лайка</span>
-          </div>
-          <div class="feed-actions">
-            <button type="button" class="secondary" data-vote="dislike" aria-pressed="false">${ico('close', 18)}Дизлайк</button>
-            <button type="button" class="secondary" data-vote="like" aria-pressed="false">${ico('heart', 18)}Лайк</button>
-          </div>
-          <p class="feed-swipe">Свайп влево — дизлайк, вправо — лайк</p>
+    <div class="feed-empty">
+      ${ico(view === 'approve' ? 'heart' : 'reels', 36)}
+      <p class="feed-message" role="status">Загружаем видео…</p>
+      <button class="secondary feed-retry" type="button" hidden>Повторить</button>
+    </div>
+    <article class="feed-card" hidden>
+      <div class="feed-screen"></div>
+      <div class="feed-top">
+        <div class="feed-step">
+          <button data-prev aria-label="Предыдущее видео">${ico('up', 19)}</button>
+          <span class="feed-position"></span>
+          <button data-next aria-label="Следующее видео">${ico('down', 19)}</button>
         </div>
-      </article>
+        <button data-mute aria-label="Включить звук">${ico('mute', 20)}</button>
+        <button data-expand aria-label="На весь экран">${ico('expand', 20)}</button>
+      </div>
+      <button class="feed-play" aria-label="Воспроизвести">${ico('play', 32)}</button>
+      <div class="feed-stamp" aria-hidden="true" hidden></div>
+      <div class="feed-bottom">
+        <div class="feed-heading">
+          <div class="feed-meta"><span class="feed-byline"></span><span class="feed-approved" hidden>2 лайка</span></div>
+          <h2 tabindex="-1"></h2>
+        </div>
+        <div class="feed-time">
+          <input type="range" min="0" max="1" value="0" step="any" aria-label="Перемотка">
+          <span></span>
+        </div>
+        <div class="feed-actions">
+          <button data-vote="dislike" aria-pressed="false">${ico('close', 22)}Дизлайк</button>
+          <button data-vote="like" aria-pressed="false">${ico('heart', 22)}Лайк</button>
+        </div>
+      </div>
+    </article>
+    <div class="feed-queue" hidden>
       <ul class="feed-list" aria-label="Видео в разделе"></ul>
+      <p class="feed-swipe">← Дизлайк · Лайк →<br>↑ ↓ Сменить видео</p>
     </div>`;
 
-  const layout = $('.feed-layout');
+  const card = $('.feed-card');
   const screen = $('.feed-screen');
+  const queue = $('.feed-list');
   const message = $('.feed-message');
   const retry = $('.feed-retry');
   const title = $('.feed-heading h2');
   const votes = [...root.querySelectorAll('[data-vote]')];
+  const seek = $('.feed-time input');
+  const play = $('.feed-play');
+  const stamp = $('.feed-stamp');
+
+  function updateTime(player) {
+    const duration = Number.isFinite(player.duration) ? player.duration : 0;
+    seek.disabled = !duration;
+    seek.max = duration || 1;
+    seek.value = player.currentTime;
+    seek.style.setProperty('--played', (duration ? player.currentTime / duration * 100 : 0) + '%');
+    const time = clock(player.currentTime) + ' / ' + clock(duration);
+    seek.setAttribute('aria-valuetext', time);
+    $('.feed-time span').textContent = time;
+  }
+
+  function showPlayer(current, autoplay, direction) {
+    const player = document.createElement('video');
+    player.playsInline = true;
+    player.loop = true;
+    player.muted = muted;
+    player.preload = 'metadata';
+    player.src = mediaUrl(current.id);
+    player.setAttribute('aria-label', current.title);
+    player.onloadedmetadata = player.ontimeupdate = () => {
+      if (player.isConnected) updateTime(player);
+    };
+    player.onplaying = () => {
+      if (!player.isConnected) return;
+      play.hidden = true;
+      markWatched(current.id);
+    };
+    player.onpause = () => { if (player.isConnected) play.hidden = false; };
+    player.onerror = () => {
+      if (player.isConnected) notice('Не удалось воспроизвести это видео.');
+    };
+    screen.replaceChildren(player);
+    play.hidden = false;
+    updateTime(player);
+    if (direction && !reducedMotion.matches) {
+      player.animate([{ transform: `translateY(${direction * 22}%)`, opacity: .25 },
+        { transform: 'none', opacity: 1 }], { duration: 230, easing: 'ease-out' });
+    }
+    if (autoplay && !document.hidden && !document.querySelector('dialog[open]')) {
+      player.play().catch(() => { if (player.isConnected) play.hidden = false; });
+    }
+  }
+
+  function drawList() {
+    const markup = list.map(video => {
+      const status = video.vote === 'like' ? 'Лайк' : video.vote === 'dislike' ? 'Дизлайк'
+        : video.watched ? 'Без оценки' : 'Новое';
+      return `<li><button type="button" data-select="${h(video.id)}" ${video.id === selection ? 'aria-current="true"' : ''}>
+        <span class="video-preview" data-video-preview="${mediaUrl(video.id)}" aria-hidden="true">
+          ${ico('reels', 18)}<img class="video-preview-image" alt="" hidden>
+        </span>
+        <span><strong>${h(video.title)}</strong><small>${h(video.mine ? 'Вы' : video.author)} · ${status}</small></span>
+        ${video.id === selection ? ico('play', 18) : ''}
+      </button></li>`;
+    }).join('');
+    if (markup === listMarkup) return;
+    const focused = document.activeElement?.dataset.select;
+    queue.innerHTML = listMarkup = markup;
+    if (focused) queue.querySelector(`[data-select="${CSS.escape(focused)}"]`)?.focus({ preventScroll: true });
+    const active = queue.querySelector('[aria-current]');
+    const row = active.getBoundingClientRect();
+    const bounds = queue.getBoundingClientRect();
+    if (row.top < bounds.top) queue.scrollTop += row.top - bounds.top;
+    if (row.bottom > bounds.bottom) queue.scrollTop += row.bottom - bounds.bottom;
+    syncVideoPreviews();
+  }
+
+  function select(index, autoplay = false, direction = 0) {
+    const current = list[index];
+    if (selection !== current.id) {
+      gesture = undefined;
+      resetDrag();
+      selection = current.id;
+      showPlayer(current, autoplay, direction);
+    }
+    title.textContent = current.title;
+    title.title = current.title;
+    $('.feed-byline').textContent = `${current.mine ? 'Ваше видео' : current.author} · ${date.format(new Date(current.createdAt))}`;
+    $('.feed-approved').hidden = !current.approved;
+    $('.feed-position').textContent = `${index + 1} / ${list.length}`;
+    $('[data-prev]').disabled = index === 0;
+    $('[data-next]').disabled = index === list.length - 1;
+    for (const button of votes) button.setAttribute('aria-pressed', String(current.vote === button.dataset.vote));
+    drawList();
+  }
 
   function draw() {
-    const newVideos = videos.filter(video => !video.watched);
     const groups = {
-      queue: [...newVideos, ...videos.filter(video => video.watched && !video.vote)],
+      queue: videos.filter(video => !video.vote),
       watched: videos.filter(video => video.watched),
       approve: videos.filter(video => video.approved)
     };
@@ -67,60 +180,40 @@ export function mountFeed(root, { section, api, h, ico, upload, notice }) {
       count.textContent = group.length;
       count.hidden = false;
     }
-    const counts = `Новых видео: ${newVideos.length} · Без оценки: ${groups.queue.length}`;
+    const counts = `Новых видео: ${videos.length - groups.watched.length} · Без оценки: ${groups.queue.length}`;
     if ($('.feed-counts').textContent !== counts) $('.feed-counts').textContent = counts;
 
-    const list = groups[view];
-    const current = list.find(video => video.id === selection) ?? list[0];
+    const previous = list;
+    const previousIndex = previous.findIndex(video => video.id === selection);
+    list = groups[view];
+    // Put unseen clips first on entry, then keep the swipe order stable during playback.
+    if (view === 'queue') {
+      const existing = new Map(groups.queue.map(video => [video.id, video]));
+      const ordered = [];
+      for (const { id } of previous) {
+        if (existing.has(id)) ordered.push(existing.get(id));
+        existing.delete(id);
+      }
+      list = [...existing.values()].sort((a,b) => Number(a.watched) - Number(b.watched)).concat(ordered);
+    }
     retry.hidden = true;
-    layout.hidden = !current;
-    message.hidden = Boolean(current);
-    if (!current) {
+    card.hidden = $('.feed-queue').hidden = !list.length;
+    $('.feed-empty').hidden = Boolean(list.length);
+    root.classList.toggle('has-videos', Boolean(list.length));
+    if (!list.length) {
+      if (document.fullscreenElement === card) document.exitFullscreen().catch(() => {});
       selection = undefined;
       screen.replaceChildren();
-      delete screen.dataset.id;
+      queue.replaceChildren();
+      listMarkup = '';
       message.textContent = videos.length ? VIEWS[view].empty : 'Добавьте первое видео';
       return;
     }
-    selection = current.id;
-    if (screen.dataset.id !== current.id) {
-      const player = document.createElement('video');
-      player.controls = true;
-      player.playsInline = true;
-      player.preload = 'metadata';
-      player.src = '/api/feed/media/' + encodeURIComponent(current.id);
-      player.addEventListener('playing', () => markWatched(current.id));
-      player.addEventListener('error', () => {
-        if (player.isConnected) notice('Не удалось воспроизвести это видео.');
-      });
-      screen.replaceChildren(player);
-      screen.dataset.id = current.id;
-    }
-    $('video').setAttribute('aria-label', current.title);
-    title.textContent = current.title;
-    $('.feed-byline').textContent = `${current.mine ? 'Ваше видео' : current.author} · ${date.format(new Date(current.createdAt))}`;
-    $('.feed-approved').hidden = !current.approved;
-    for (const button of votes) {
-      button.disabled = voting;
-      button.setAttribute('aria-pressed', String(current.vote === button.dataset.vote));
-    }
-    const queue = $('.feed-list');
-    const markup = list.map((video, index) => {
-      const label = view === 'queue' && (video.watched ? index === newVideos.length : index === 0)
-        ? `<li class="feed-list-label">${video.watched ? 'Просмотренные без оценки' : 'Новые'}</li>`
-        : '';
-      return label + `<li><button type="button" data-select="${h(video.id)}"
-        ${video.id === selection ? 'aria-current="true"' : ''}>
-        <span class="feed-list-icon">${ico('video', 17)}</span>
-        <span><strong>${h(video.title)}</strong><small>${h(video.mine ? 'Вы' : video.author)}
-          · ${video.vote === 'like' ? 'Лайк' : video.vote === 'dislike' ? 'Дизлайк' : video.watched ? 'Без оценки' : 'Новое'}</small></span>
-        </button></li>`;
-    }).join('');
-    if (markup !== listMarkup) {
-      const focused = document.activeElement?.dataset.select;
-      queue.innerHTML = listMarkup = markup;
-      if (focused) queue.querySelector(`[data-select="${CSS.escape(focused)}"]`)?.focus({ preventScroll: true });
-    }
+    const index = list.findIndex(video => video.id === selection);
+    const advance = previousIndex >= 0 && index < 0 && voting;
+    const fallback = previousIndex >= 0 && previousIndex < list.length ? previousIndex : 0;
+    const next = index >= 0 ? index : fallback;
+    select(next, advance, advance ? 1 : 0);
   }
 
   async function refresh() {
@@ -154,12 +247,26 @@ export function mountFeed(root, { section, api, h, ico, upload, notice }) {
     } finally { recording.delete(id); }
   }
 
+  function resetDrag() {
+    screen.style.transform = '';
+    stamp.hidden = true;
+    delete card.dataset.drag;
+  }
+
+  function showVote(value) {
+    if (card.dataset.drag === value) return;
+    stamp.hidden = false;
+    stamp.innerHTML = ico(value === 'like' ? 'heart' : 'close', 46);
+    card.dataset.drag = value;
+  }
+
   async function vote(value) {
     if (voting || !selection) return;
     const id = selection;
     const restoreFocus = votes.includes(document.activeElement);
     voting = true;
-    draw();
+    for (const button of votes) button.disabled = true;
+    showVote(value);
     try {
       await call('/api/feed/review', { id, vote: value });
       await refresh();
@@ -167,45 +274,118 @@ export function mountFeed(root, { section, api, h, ico, upload, notice }) {
       if (root.isConnected && error.status !== 401) notice(error.message);
     } finally {
       voting = false;
+      resetDrag();
       for (const button of votes) button.disabled = false;
       if (restoreFocus && root.isConnected && id !== selection) {
-        (layout.hidden ? $('.feed-tabs [aria-current]') : title).focus({ preventScroll: true });
+        (card.hidden ? $('.feed-tabs [aria-current]') : title).focus({ preventScroll: true });
       }
     }
+  }
+
+  function step(direction) {
+    const index = list.findIndex(video => video.id === selection) + direction;
+    if (voting || !list[index]) return false;
+    select(index, true, direction);
+    return true;
+  }
+
+  function onKey(event) {
+    if (card.hidden || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    if (event.target !== document.body && !root.contains(event.target) && !event.target.closest('a[href="#feed"]')) return;
+    if (event.target === seek || !['ArrowUp','ArrowDown','ArrowLeft','ArrowRight'].includes(event.key)) return;
+    event.preventDefault();
+    if (event.repeat || gesture) return;
+    if (event.key === 'ArrowUp') step(-1);
+    if (event.key === 'ArrowDown') step(1);
+    if (event.key === 'ArrowLeft') vote('dislike');
+    if (event.key === 'ArrowRight') vote('like');
   }
 
   retry.onclick = refresh;
   $('[data-feed-upload]').onclick = () => upload(refresh);
   for (const button of votes) button.onclick = () => vote(button.dataset.vote);
-  $('.feed-list').onclick = event => {
+  $('[data-prev]').onclick = () => step(-1);
+  $('[data-next]').onclick = () => step(1);
+  queue.onclick = event => {
     const button = event.target.closest('[data-select]');
     if (!button || voting) return;
-    selection = button.dataset.select;
-    draw();
+    const index = list.findIndex(video => video.id === button.dataset.select);
+    if (index < 0) return;
+    select(index, true);
+    if (card.getBoundingClientRect().top < 0) card.scrollIntoView({ block: 'center' });
   };
 
-  let start;
-  const card = $('.feed-card');
-  card.addEventListener('touchstart', event => {
-    start = undefined;
-    if (event.touches.length !== 1 || event.target.closest('button')) return;
-    const touch = event.touches[0];
-    const player = event.target.closest('video');
-    if (player && touch.clientY >= player.getBoundingClientRect().bottom - 52) return;
-    start = { x: touch.clientX, y: touch.clientY, id: selection };
-  }, { passive: true });
-  card.addEventListener('touchcancel', () => { start = undefined; }, { passive: true });
-  card.addEventListener('touchend', event => {
-    if (!start) return;
-    const touch = event.changedTouches[0];
-    const dx = touch.clientX - start.x;
-    const dy = touch.clientY - start.y;
-    if (!event.touches.length && start.id === selection && Math.abs(dx) >= 70 && Math.abs(dx) > 2 * Math.abs(dy)) {
-      if (event.cancelable) event.preventDefault();
-      vote(dx > 0 ? 'like' : 'dislike');
+  function togglePlay() {
+    const player = $('video');
+    if (!player.paused) player.pause();
+    else player.play().catch(() => { if (player.isConnected) notice('Не удалось запустить видео.'); });
+  }
+  play.onclick = event => { if (event.detail === 0) togglePlay(); };
+  seek.oninput = () => { $('video').currentTime = Number(seek.value); };
+  $('[data-mute]').onclick = event => {
+    muted = !muted;
+    $('video').muted = muted;
+    event.currentTarget.innerHTML = ico(muted ? 'mute' : 'sound', 20);
+    event.currentTarget.setAttribute('aria-label', muted ? 'Включить звук' : 'Выключить звук');
+  };
+  $('[data-expand]').onclick = async () => {
+    try {
+      if (document.fullscreenElement) await document.exitFullscreen();
+      else if (card.requestFullscreen) await card.requestFullscreen();
+      else $('video').webkitEnterFullscreen();
+    } catch { notice('Полноэкранный режим недоступен.'); }
+  };
+  card.onfullscreenchange = () => {
+    const label = document.fullscreenElement === card ? 'Выйти из полноэкранного режима' : 'На весь экран';
+    $('[data-expand]').setAttribute('aria-label', label);
+  };
+
+  card.onpointerdown = event => {
+    if (voting || !event.isPrimary || event.button !== 0 || event.target.closest('.feed-top, .feed-time, .feed-actions')) return;
+    gesture = { x: event.clientX, y: event.clientY, pointer: event.pointerId };
+    card.setPointerCapture(event.pointerId);
+  };
+  card.onpointermove = event => {
+    if (gesture?.pointer !== event.pointerId) return;
+    const dx = event.clientX - gesture.x;
+    const dy = event.clientY - gesture.y;
+    if (Math.abs(dx) > 1.4 * Math.abs(dy) && Math.abs(dx) > 28) {
+      showVote(dx > 0 ? 'like' : 'dislike');
+    } else resetDrag();
+    if (!reducedMotion.matches) {
+      screen.style.transform = Math.abs(dx) > Math.abs(dy)
+        ? `translateX(${dx * .24}px) rotate(${dx * .018}deg)` : `translateY(${dy * .28}px)`;
     }
-    start = undefined;
-  });
+  };
+  card.onlostpointercapture = () => {
+    if (!gesture) return;
+    gesture = undefined;
+    resetDrag();
+  };
+  card.onpointerup = event => {
+    if (gesture?.pointer !== event.pointerId) return;
+    const dx = event.clientX - gesture.x;
+    const dy = event.clientY - gesture.y;
+    gesture = undefined;
+    resetDrag();
+    if (Math.abs(dx) >= 64 && Math.abs(dx) > 1.4 * Math.abs(dy)) vote(dx > 0 ? 'like' : 'dislike');
+    else if (Math.abs(dy) >= 54 && Math.abs(dy) > 1.4 * Math.abs(dx)) step(dy < 0 ? 1 : -1);
+    else if (Math.hypot(dx, dy) < 9) togglePlay();
+  };
+
+  let lastWheel = 0;
+  card.addEventListener('wheel', event => {
+    if (event.ctrlKey || !event.deltaY || list.length < 2) return;
+    const now = performance.now();
+    const previous = lastWheel;
+    lastWheel = now;
+    if (previous && now - previous < 180) {
+      event.preventDefault();
+      return;
+    }
+    if (step(Math.sign(event.deltaY))) event.preventDefault();
+  }, { passive: false });
+
   refresh();
-  return { section, refresh };
+  return { section, refresh, onKey };
 }

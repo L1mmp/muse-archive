@@ -95,7 +95,7 @@ ensure_packages() {
 }
 
 source "$src/deploy/files.sh"
-ensure_packages curl iproute2 ca-certificates git libimage-exiftool-perl python3 python3-aiohttp python3-dotenv python3-yarl
+ensure_packages curl iproute2 ca-certificates git libimage-exiftool-perl python3 python3-venv python3-aiohttp python3-dotenv python3-yarl
 
 id muse-archive >/dev/null 2>&1 || useradd --system --user-group --home-dir "$state" --shell /usr/sbin/nologin muse-archive
 install -d -o muse-archive -g muse-archive -m 0700 "$state"
@@ -129,8 +129,14 @@ origin=${requested_origin:-$previous_origin}
 for file in "${app_files[@]}"; do
   install -m 0644 "$src/$file" "$stage/app/$file"
 done
+python_bin="$app/.venv/bin/python"
+install -d -m 0755 "$app"
+if [[ ! -x $python_bin ]]; then
+  /usr/bin/python3 -m venv "$app/.venv"
+fi
+"$python_bin" -m pip install --disable-pip-version-check --no-input --quiet -r "$stage/app/requirements.txt"
 staged_server() {
-  runuser -u muse-archive -- /usr/bin/python3 -s -B -X utf8 "$stage/app/server.py" "$@"
+  runuser -u muse-archive -- "$python_bin" -s -B -X utf8 "$stage/app/server.py" "$@"
 }
 staged_server --check || fail "Python or SQLite check failed. The installed version has not been replaced."
 normalize_origin() {

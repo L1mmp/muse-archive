@@ -8,11 +8,13 @@ import json
 import re
 import sqlite3
 from contextlib import closing, contextmanager
+from datetime import datetime, timezone
 from pathlib import Path
 
 from common import Problem
 
-FIELDS = "id, first, last, user, bio, prompt, ai, meta, kind, photo_rev, channels"
+FIELDS = """id, first, last, user, bio, prompt, ai, meta, kind, photo_rev, channels,
+    EXISTS(SELECT 1 FROM telegram_connections c WHERE c.account=accounts.id) AS telegram"""
 
 
 def require(condition, message="Проверьте поля запроса"):
@@ -114,6 +116,8 @@ class Store:
     def __init__(self, path):
         self.path = Path(path)
         self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        self.telegram_upload_root = self.path.with_name(self.path.name + ".telegram")
+        self.telegram_upload_root.mkdir(mode=0o700, parents=True, exist_ok=True)
         with closing(sqlite3.connect(self.path)) as db:
             db.executescript("""
                 PRAGMA journal_mode=WAL;
@@ -135,6 +139,12 @@ class Store:
                     duration INTEGER NOT NULL DEFAULT 10 CHECK(duration BETWEEN 1 AND 1440),
                     compact INTEGER NOT NULL DEFAULT 0, tags TEXT NOT NULL DEFAULT '[]',
                     workspace TEXT NOT NULL DEFAULT (lower(hex(randomblob(16))))
+                );
+                CREATE TABLE IF NOT EXISTS telegram_connections(
+                    account INTEGER PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE,
+                    telegram_id INTEGER NOT NULL UNIQUE,
+                    session BLOB NOT NULL,
+                    connected_at TEXT NOT NULL
                 );
                 INSERT OR IGNORE INTO settings(id) VALUES(1);
             """)
@@ -310,9 +320,49 @@ def serialize(row):
     d["ai"] = bool(d["ai"])
     d["name"] = (d["first"] + " " + d["last"]).strip()
     d["meta"] = json.loads(d["meta"] or "null")
+    d["telegram"] = bool(d["telegram"])
     rev = d.pop("photo_rev")
     d["photo"] = f"/api/admin/photo/{d['id']}?v={rev}" if d.pop("kind") else ""
     return d
+
+
+def register_telegram(store, user, session, revision):
+    """Store the server-side Telegram session and expose only its status to the UI."""
+    require(user and not getattr(user, "bot", False), "Нужен обычный аккаунт Telegram")
+    telegram_id = getattr(user, "id", None)
+    require(type(telegram_id) is int and 0 < telegram_id < 2**63, "Не удалось определить аккаунт Telegram")
+    require(isinstance(session, (bytes, bytearray)) and session, "Сеанс Telegram не получен")
+    with store.transaction(revision) as db:
+        existing = db.execute(
+            "SELECT account FROM telegram_connections WHERE telegram_id=?", (telegram_id,)
+        ).fetchone()
+        connected_at = datetime.now(timezone.utc).isoformat()
+        if existing:
+            ident = existing["account"]
+            db.execute(
+                "UPDATE telegram_connections SET session=?, connected_at=? WHERE account=?",
+                (bytes(session), connected_at, ident),
+            )
+        else:
+            first = (getattr(user, "first_name", None) or getattr(user, "username", None) or "Telegram")[:32]
+            last = (getattr(user, "last_name", None) or "")[:32]
+            handle = (getattr(user, "username", None) or "")[:33]
+            if db.execute("SELECT 1 FROM accounts WHERE lower(user)=lower(?)", (handle,)).fetchone():
+                handle = ""
+            original = first
+            suffix = 1
+            while db.execute("SELECT 1 FROM accounts WHERE name_key=?", (display(first, last),)).fetchone():
+                suffix += 1
+                first = original[: max(1, 32 - len(str(suffix)) - 3)] + f" ({suffix})"
+            ident = db.execute(
+                "INSERT INTO accounts(first,last,user,name_key) VALUES(?,?,?,?)",
+                (first, last, handle, display(first, last)),
+            ).lastrowid
+            db.execute(
+                "INSERT INTO telegram_connections(account,telegram_id,session,connected_at) VALUES(?,?,?,?)",
+                (ident, telegram_id, bytes(session), connected_at),
+            )
+        return dict(store.state(db), selected=ident)
 
 
 def run(store, request):

@@ -106,7 +106,7 @@ export function createAdmin({ api, h, ico, panel, notice, dialog }) {
       </nav><section class="ad-main">
       ${personal ? `<a class="back" href="#admin"><span aria-hidden="true">← </span>Все аккаунты</a>` : ''}
       <div class="pagehead"><h1>${h(pageTitle)}${section==='accounts'?` <sup>${accounts.length}</sup>`:''}</h1>
-      ${section==='accounts' ? `<button class="primary" id="ad-add">${ico('plus',16)}Добавить аккаунт</button>` :
+      ${section==='accounts' ? `<div class="ad-line"><button class="primary" id="ad-connect">${ico('link',16)}Подключить Telegram аккаунт</button><button class="secondary" id="ad-add">${ico('plus',16)}Добавить аккаунт</button></div>` :
         personal ? `<select id="ad-choose" aria-label="Сменить аккаунт">${accounts.map(p=>`<option value="${p.id}" ${p===profile?'selected':''}>${name(p)}</option>`).join('')}</select>` : ''}
       </div>
       ${personal ? `<nav class="ad-tabs" aria-label="Аккаунт">${[['profile','Профиль'],['channels','Каналы и ИИ'],['stories','Сторис'],['dialogs','Диалоги'],['comments','Комментарии']]
@@ -114,14 +114,19 @@ export function createAdmin({ api, h, ico, panel, notice, dialog }) {
       <div class="ad-error" role="alert"></div><div id="ad-content"></div></section>`;
     if (personal) $('#ad-choose').onchange = e => location.hash = url(section, e.target.value);
     const body = $('#ad-content');
-    if (section === 'accounts') $('#ad-add').onclick = create;
+    if (section === 'accounts') {
+      $('#ad-add').onclick = create;
+      $('#ad-connect').onclick = connectTelegram;
+    }
     if (!accounts.length && ['accounts','channels','schedule'].includes(section)) {
       body.innerHTML = `<div class="ad-welcome box">
         <div class="ad-deck" aria-hidden="true">${ico('person',36)}${ico('person',36)}${ico('person',36)}</div>
         <h2>Первый аккаунт</h2><p>Создайте профиль для каналов, расписания и черновиков сторис. Его увидите только вы.</p>
-        <button class="primary" id="ad-first">${ico('plus',16)}Создать локальный профиль</button>
+        <div class="ad-line"><button class="primary" id="ad-connect-first">${ico('link',16)}Подключить Telegram аккаунт</button>
+        <button class="secondary" id="ad-first">${ico('plus',16)}Создать локальный профиль</button></div>
         <a class="text-action" href="#admin/dialogs">Диалоги Telegram ${ico('right',14)}</a></div>`;
       $('#ad-first').onclick = create;
+      $('#ad-connect-first').onclick = connectTelegram;
     } else if (section === 'accounts') directory(body);
     else if (section === 'profile') edit(body,profile);
     else if (section === 'channels') channels(body,profile);
@@ -428,8 +433,85 @@ export function createAdmin({ api, h, ico, panel, notice, dialog }) {
     $('#ad-delete').onclick = () => { release(files.splice(0,1)); render(); };
     for (const b of root.querySelectorAll('[data-draft]')) b.onclick = () => { files.unshift(...files.splice(+b.dataset.draft,1)); render(); };
   }
+  function connectTelegram() {
+    panel('Подключить Telegram аккаунт', `<form class="ad-form" id="ad-telegram-form">
+      <p>Выберите папку <code>tdata</code> уже авторизованного Telegram Desktop. Папка будет загружена на сервер и обработана там.</p>
+      <label>Папка tdata<input id="ad-tdata" type="file" webkitdirectory directory multiple required></label>
+      <label>Пароль папки <small>если задан в Telegram Desktop</small><input name="passcode" type="password" maxlength="256" autocomplete="off"></label>
+      <p id="ad-tdata-info" role="status">Папка не выбрана.</p>
+      <progress id="ad-tdata-progress" max="100" value="0" hidden aria-label="Ход загрузки"></progress>
+      <div class="ad-error" role="alert"></div><div class="formfoot"><button type="button" class="secondary" id="ad-tdata-cancel">Отмена</button>
+      <button class="primary" type="submit" disabled>Импортировать tdata</button></div></form>`);
+    const form = dialog.querySelector('#ad-telegram-form');
+    const picker = form.querySelector('#ad-tdata');
+    const info = form.querySelector('#ad-tdata-info');
+    const progress = form.querySelector('#ad-tdata-progress');
+    const submit = form.querySelector('[type=submit]');
+    const error = form.querySelector('[role=alert]');
+    const limit = 512 * 1024 * 1024;
+    picker.onchange = () => {
+      const files = [...picker.files];
+      const bytes = files.reduce((sum, file) => sum + file.size, 0);
+      submit.disabled = !files.length || bytes > limit;
+      info.textContent = bytes > limit ? 'Папка больше 512 МиБ. Выберите папку меньшего размера.' :
+        files.length ? `Выбрано файлов: ${files.length} · ${Math.ceil(bytes / 1024 / 1024)} МиБ` : 'Папка не выбрана.';
+    };
+    form.querySelector('#ad-tdata-cancel').onclick = () => dialog.close();
+    form.onsubmit = event => {
+      event.preventDefault();
+      const files = [...picker.files];
+      if (!files.length) return;
+      submit.disabled = true;
+      picker.disabled = true;
+      form.querySelector('#ad-tdata-cancel').disabled = true;
+      progress.hidden = false;
+      info.textContent = 'Загружаем папку на сервер…';
+      error.textContent = '';
+      const data = new FormData();
+      data.append('revision', state.revision);
+      data.append('passcode', form.elements.passcode.value);
+      for (const file of files) data.append('files', file, file.webkitRelativePath || file.name);
+      const request = new XMLHttpRequest();
+      request.open('POST', '/api/admin/telegram');
+      request.responseType = 'json';
+      request.upload.onprogress = event => {
+        if (event.lengthComputable) progress.value = event.loaded / event.total * 100;
+      };
+      request.onload = () => {
+        const result = request.response || {};
+        if (request.status < 200 || request.status >= 300 || !result.accounts) {
+          error.textContent = result.error || 'Не удалось импортировать папку tdata.';
+          submit.disabled = false;
+          picker.disabled = false;
+          form.querySelector('#ad-tdata-cancel').disabled = false;
+          progress.hidden = true;
+          info.textContent = 'Проверьте папку и пароль и повторите импорт.';
+          return;
+        }
+        state = result;
+        dialog.close();
+        notice('Telegram аккаунт подключён на сервере');
+        render();
+      };
+      request.onerror = () => {
+        error.textContent = 'Сервер не ответил на загрузку папки.';
+        submit.disabled = false;
+        picker.disabled = false;
+        form.querySelector('#ad-tdata-cancel').disabled = false;
+        progress.hidden = true;
+      };
+      request.send(data);
+    };
+    picker.focus();
+  }
   function telegram(body) {
-    body.innerHTML = '<div class="ad-box box"><h2>Telegram не подключён</h2></div>';
+    const connected = state.accounts.filter(account => account.telegram);
+    body.innerHTML = `<div class="ad-box box"><h2>${connected.length ? 'Telegram подключён' : 'Telegram не подключён'}</h2>
+      <p>${connected.length ? 'Сеанс технического аккаунта хранится на сервере архива. Повторно папка tdata на компьютере не нужна.' : 'Подключите уже авторизованный технический аккаунт Telegram папкой tdata.'}</p>
+      ${connected.map(account => `<a class="ad-row" href="${url('profile',account.id)}">${identity(account)}<span class="ad-on">Подключён ${ico('right',15)}</span></a>`).join('')}
+      <button class="primary" id="ad-connect">${ico('link',16)}${connected.length ? 'Подключить ещё один Telegram аккаунт' : 'Подключить Telegram аккаунт'}</button>
+      <small>Пароль папки используется только во время импорта и не сохраняется.</small></div>`;
+    $('#ad-connect').onclick = connectTelegram;
   }
   return { mount, dispose() { disposed=true; reset(); } };
 }

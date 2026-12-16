@@ -6,9 +6,12 @@ test('desktop groups archive and model links and keeps shortcuts visible', async
   const header = page.getByRole('banner');
   const sections = header.getByText('Разделы', { exact: true });
   const nav = header.getByRole('navigation');
-  await expect(nav.getByRole('link')).toHaveText(['Обзор', 'Задачи']);
+  await expect(nav.getByRole('link')).toHaveText(['Обзор', 'Задачи', 'Видеолента']);
+  await nav.getByRole('link', { name: 'Видеолента' }).click();
+  await expect(page).toHaveURL('/#feed');
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText('Видеолента');
+  await expect(nav.locator('details a[href="#feed"]')).toHaveCount(0);
   const routes = [
-    ['Видеолента', 'feed', 'Видеолента'],
     ['Материалы', 'library', 'Все материалы'],
     ['Избранное', 'favorites', 'Избранное'],
     ['Карта связей', 'map', 'Карта связей'],
@@ -28,7 +31,7 @@ test('desktop groups archive and model links and keeps shortcuts visible', async
   await expect(nav.getByRole('link', { name: 'Гайдлайн' })).toHaveAttribute('aria-current', 'page');
   await page.keyboard.press('Escape');
   await expect(sections).toBeFocused();
-  await expect(nav.getByRole('link')).toHaveCount(2);
+  await expect(nav.getByRole('link')).toHaveCount(3);
 });
 
 test('settings close when search opens and theme survives reload', async ({ page }) => {
@@ -56,7 +59,8 @@ test.describe('phone', () => {
     const header = page.getByRole('banner');
     const nav = header.getByRole('navigation');
     const sections = header.getByText('Разделы', { exact: true });
-    await expect(nav.getByRole('link')).toHaveCount(0);
+    await nav.getByRole('link', { name: 'Видеолента' }).tap();
+    await expect(page).toHaveURL('/#feed');
     await sections.tap();
     await expect(nav.getByRole('link')).toHaveCount(9);
     await expect(nav.getByRole('link', { name: 'Гайдлайн' })).toBeInViewport({ ratio: 1 });

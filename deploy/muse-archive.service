@@ -9,8 +9,8 @@ WorkingDirectory=/opt/muse-archive
 Environment=MUSE_UPDATE_DIR=/var/lib/muse-archive-update
 Environment=MUSE_AUTO_UPDATE=1
 EnvironmentFile=/etc/muse-archive.env
-ExecStartPre=/usr/bin/python3 -s -B -X utf8 /opt/muse-archive/server.py --check
-ExecStart=/usr/bin/python3 -s -B -X utf8 /opt/muse-archive/server.py
+ExecStartPre=/opt/muse-archive/.venv/bin/python -s -B -X utf8 /opt/muse-archive/server.py --check
+ExecStart=/opt/muse-archive/.venv/bin/python -s -B -X utf8 /opt/muse-archive/server.py
 Restart=on-failure
 RestartSec=5
 StateDirectory=muse-archive

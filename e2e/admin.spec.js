@@ -1,3 +1,4 @@
+import { fileURLToPath } from 'node:url';
 import { test, expect, signIn } from './fixture.js';
 
 test.beforeEach(signIn);
@@ -6,6 +7,25 @@ const link = (page, name) => page.getByRole('link', {name,exact:true});
 const button = (page, name) => page.getByRole('button', {name,exact:true});
 const pixel = { name:'sample.png', mimeType:'image/png', buffer:Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=', 'base64') };
+
+test('Telegram connection stays in Archive and uploads tdata through the site', async ({page}) => {
+  await link(page,'Muse Admin').click();
+  await expect(button(page,'Подключить Telegram аккаунт').first()).toBeVisible();
+  await page.route('**/api/admin/telegram', route => route.fulfill({
+    status: 201,
+    contentType: 'application/json',
+    body: JSON.stringify({
+      revision: 'test-1', accounts: [{id:1,first:'Технический',last:'',user:'tech',name:'Технический',bio:'',prompt:'',ai:false,meta:null,photo:'',channels:[],telegram:true,schedule:null}],
+      shared: null, duration: 10, tags: [], compact: false
+    })
+  }));
+  await button(page,'Подключить Telegram аккаунт').first().click();
+  await page.locator('#ad-tdata').setInputFiles(fileURLToPath(new URL('./fixtures', import.meta.url)));
+  await expect(button(page,'Импортировать tdata')).toBeEnabled();
+  await button(page,'Импортировать tdata').click();
+  await expect(page.getByText('Telegram аккаунт подключён на сервере')).toBeVisible();
+  await expect(page.getByText('Технический',{exact:true})).toBeVisible();
+});
 
 test('Archive admin sections and account creation stay in Muse Archive', async ({page}) => {
   await link(page,'Muse Admin').click();
