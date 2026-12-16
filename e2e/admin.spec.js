@@ -7,6 +7,17 @@ const button = (page, name) => page.getByRole('button', {name,exact:true});
 const pixel = { name:'sample.png', mimeType:'image/png', buffer:Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=', 'base64') };
 
+test('Telegram import is reachable from Add account and Dialogs', async ({page}) => {
+  await link(page,'Muse Admin').click();
+  await button(page,'Добавить аккаунт').click();
+  const connect = page.getByRole('link', {name:'Подключить Telegram на Windows'});
+  await expect(connect).toHaveAttribute('href','http://127.0.0.1:8765/#connect');
+  await expect(connect).toHaveAttribute('target','_blank');
+  await page.keyboard.press('Escape');
+  await page.getByRole('navigation',{name:'Muse Admin'}).getByRole('link',{name:'Диалоги',exact:true}).click();
+  await expect(connect).toHaveAttribute('href','http://127.0.0.1:8765/#connect');
+});
+
 async function create(page, first) {
   await button(page,'Добавить аккаунт').click();
   await page.getByLabel('Имя аккаунта').fill(first);

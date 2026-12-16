@@ -5,6 +5,8 @@ export function createAdmin({ api, h, ico, panel, notice, dialog }) {
     ['schedule','Расписание','checklist'], ['media','Медиа','photo'],
     ['dialogs','Диалоги','lore'], ['comments','Комментарии','post']
   ];
+  const windowsAdmin = 'http://127.0.0.1:8765/';
+  const telegramLink = style => `<a class="${style}" href="${windowsAdmin}#connect" target="_blank" rel="noopener noreferrer">Подключить Telegram на Windows ${ico('arrow',15)}</a>`;
   const url = (section, id) => '#admin' + (section === 'accounts' ? '' : '/' + section) + (id ? '/' + id : '');
   const name = p => h(p.name);
   const title = p => p.user ? '@' + h(p.user) : 'Без имени пользователя';
@@ -140,8 +142,9 @@ export function createAdmin({ api, h, ico, panel, notice, dialog }) {
   }
   function create() {
     const form = popup('Добавить аккаунт', `<label>Имя аккаунта<input name="first" required maxlength="32"></label>
-      <p>Профиль сохранится в вашем разделе Admin. Подключение к Telegram выполняется в приложении Windows.</p>
-      <div class="formfoot"><button class="primary">Создать профиль</button></div>`);
+      <div class="formfoot"><button class="primary">Создать профиль</button></div>
+      <p>Для импорта папки <code>tdata</code> запустите <code>Start.cmd</code> из папки Muse Admin.</p>
+      <div>${telegramLink('secondary')}</div>`);
     form.onsubmit = e => {
       e.preventDefault();
       save('create', {first:form.elements.first.value}, null, 'Аккаунт создан', r=>url('profile',r.selected));
@@ -431,10 +434,10 @@ export function createAdmin({ api, h, ico, panel, notice, dialog }) {
   }
   function telegram(body) {
     body.innerHTML = `<div class="ad-box box"><h2>Telegram в Muse Admin для Windows</h2>
-      <p>Вход, переключение аккаунтов и чтение переписки остаются в локальном приложении. Запустите Muse Admin на этом компьютере, затем откройте нужный раздел.</p>
-      <div class="ad-line"><a class="primary" href="http://127.0.0.1:8765/#dialogs" target="_blank" rel="noopener noreferrer">Открыть диалоги ${ico('arrow',15)}</a>
-      <a class="secondary" href="http://127.0.0.1:8765/#storage" target="_blank" rel="noopener noreferrer">Сеансы и Telegram Desktop ${ico('arrow',15)}</a></div>
-      <p>Профили архива хранятся отдельно. Сеансы и сообщения Telegram на сервер архива не передаются.</p>
+      <p>Запустите <code>Start.cmd</code> из папки Muse Admin. Для импорта <code>tdata</code> откройте подключение и выберите папку в окне приложения.</p>
+      <div class="ad-line">${telegramLink('primary')}
+      <a class="secondary" href="${windowsAdmin}#dialogs" target="_blank" rel="noopener noreferrer">Открыть диалоги ${ico('arrow',15)}</a>
+      <a class="secondary" href="${windowsAdmin}#storage" target="_blank" rel="noopener noreferrer">Сеансы и Telegram Desktop ${ico('arrow',15)}</a></div>
       <a class="text-action" href="tg://settings">Настройки Telegram ${ico('arrow',15)}</a></div>`;
   }
   return { mount, dispose() { disposed=true; reset(); } };
