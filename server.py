@@ -12,8 +12,7 @@ import sqlite3
 import tempfile
 import uuid
 from contextlib import closing, suppress
-from pathlib import Path
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 
 from aiohttp import web
 from dotenv import load_dotenv
@@ -55,6 +54,7 @@ TYPES = {
     ".mp4": "video/mp4",
 }
 LIMITS = {
+    "/api/tokens": 1024,
     "/api/tasks": 65536,
     "/api/guideline": MIB,
     "/api/admin": 7 * MIB,
@@ -326,15 +326,20 @@ class Muse:
         route = req.path
         method = req.method
         model = req.query.get("model", "default")
-        private = route.startswith("/image/") or (
-            route.startswith("/api/") and not route.startswith("/api/auth/")
-        )
+        public_auth = route in ("/api/auth/login", "/api/auth/logout")
+        private = route.startswith(("/image/", "/api/")) and not public_auth
         login = self.auth.session(req) if private else None
+        if public_auth or route in ("/api/tokens", "/api/update"):
+            require("Authorization" not in req.headers, "Доступно только через сайт.", 403)
 
         def check():
             require(self.auth.session(req) == login, "Войдите в архив.", 401)
 
-        if method != "GET" or route in ("/api/events", "/api/update") or route.startswith("/api/admin"):
+        if (
+            method != "GET"
+            or route in ("/api/events", "/api/update", "/api/tokens")
+            or route.startswith("/api/admin")
+        ):
             require(req.headers.get("Origin", origin) == origin, "Запрос отклонён.", 403)
         if route == "/api/update":
             require(not req.query_string, "Запрос отклонён.", 403)
@@ -365,7 +370,7 @@ class Muse:
         else:
             content_type = "application/octet-stream" if meta and meta[1] == "preview" else "application/json"
             require(req.content_type == content_type, "Запрос отклонён.", 403)
-        if route in ("/api/auth/login", "/api/auth/logout"):
+        if public_auth:
             response = web.json_response({"ok": True})
             if route.endswith("/login"):
                 await self.auth.login(await body(req, 8192), response)
@@ -373,7 +378,7 @@ class Muse:
                 self.auth.logout(req, response)
             return response
         require(route in LIMITS or telegram or video or meta or item, "Материал не найден.", 404)
-        if route == "/api/admin":
+        if route in ("/api/admin", "/api/tokens"):
             require(req.headers.get("Origin") == origin, "Запрос отклонён.", 403)
         if self.updates.busy(self.updates.state()):
             raise Problem(
@@ -394,6 +399,8 @@ class Muse:
 
     async def get(self, req, login, model, check):
         route = req.path
+        if route == "/api/tokens":
+            return web.json_response({"tokens": self.auth.tokens(login)})
         if route == "/api/events":
             return await self.events.stream(req, check)
         if route == "/api/admin":
@@ -476,6 +483,15 @@ class Muse:
 
         data = await body(req, LIMITS.get(route, 65 * MIB))
         check()
+        if route == "/api/tokens":
+            if data.get("action") == "create":
+                ident, token = self.auth.create_token(login, data.get("name"))
+                return web.json_response(
+                    {"id": ident, "token": token, "tokens": self.auth.tokens(login)}, status=201
+                )
+            require(data.get("action") == "revoke", "Неизвестное действие.")
+            self.auth.revoke_token(login, data.get("id"))
+            return web.json_response({"tokens": self.auth.tokens(login)})
         created, changed = False, True
         if route == "/api/admin":
             require(data.get("action") not in ("state", "photo"), "Неизвестное действие.")

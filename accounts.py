@@ -11,9 +11,10 @@ import time
 from contextlib import closing
 from pathlib import Path
 
-from common import Problem, require
+from common import Problem, require, timestamp, uid
 
 LIFETIME = 7 * 86400
+API_TOKEN_LIFETIME = 365 * 86400
 COOKIE = "muse_session"
 
 
@@ -29,6 +30,10 @@ def connect(path):
         CREATE TABLE IF NOT EXISTS sessions (
             token_hash TEXT PRIMARY KEY, login TEXT NOT NULL REFERENCES accounts(login),
             expires_at INTEGER NOT NULL
+        ) STRICT;
+        CREATE TABLE IF NOT EXISTS api_tokens (
+            id TEXT PRIMARY KEY, login TEXT NOT NULL REFERENCES accounts(login),
+            name TEXT NOT NULL, token_hash TEXT UNIQUE NOT NULL, expires_at INTEGER NOT NULL
         ) STRICT;
         CREATE TABLE IF NOT EXISTS favorites (
             login TEXT NOT NULL REFERENCES accounts(login), model TEXT NOT NULL, item TEXT NOT NULL,
@@ -82,6 +87,22 @@ class Auth:
         self.dummy_salt = secrets.token_hex(16)
 
     def session(self, request):
+        if "Authorization" in request.headers:
+            headers = request.headers.getall("Authorization")
+            match = re.fullmatch(r"(?i:Bearer) +(muse_[a-f0-9]{64})", headers[0])
+            if len(headers) == 1 and match:
+                row = self.db.execute(
+                    "SELECT login FROM api_tokens WHERE token_hash=? AND expires_at>?",
+                    (token_hash(match[1]), int(time.time())),
+                ).fetchone()
+                if row:
+                    return row[0]
+            raise Problem(
+                401,
+                "Токен API недействителен или истёк.",
+                **{"WWW-Authenticate": 'Bearer error="invalid_token"'},
+            )
+
         token = request.cookies.get(COOKIE, "")
         if re.fullmatch("[a-f0-9]{64}", token):
             row = self.db.execute(
@@ -91,6 +112,32 @@ class Auth:
             if row:
                 return row[0]
         raise Problem(401, "Войдите в архив.")
+
+    def tokens(self, login):
+        rows = self.db.execute(
+            "SELECT id,name,expires_at FROM api_tokens WHERE login=? AND expires_at>? ORDER BY rowid DESC",
+            (login, int(time.time())),
+        )
+        return [{"id": r["id"], "name": r["name"], "expiresAt": timestamp(r["expires_at"])} for r in rows]
+
+    def create_token(self, login, name):
+        require(isinstance(name, str) and 0 < len(name.strip()) <= 64, "Введите название до 64 символов.")
+        token = "muse_" + secrets.token_hex(32)
+        ident = uid()
+        now = int(time.time())
+        with self.db:
+            self.db.execute("DELETE FROM api_tokens WHERE expires_at<=?", (now,))
+            self.db.execute(
+                "INSERT INTO api_tokens (id,login,name,token_hash,expires_at) VALUES (?,?,?,?,?)",
+                (ident, login, name.strip(), token_hash(token), now + API_TOKEN_LIFETIME),
+            )
+        return ident, token
+
+    def revoke_token(self, login, ident):
+        require(isinstance(ident, str))
+        with self.db:
+            deleted = self.db.execute("DELETE FROM api_tokens WHERE id=? AND login=?", (ident, login))
+            require(deleted.rowcount, "Токен не найден.", 404)
 
     def cookie(self, response, token, age):
         response.set_cookie(COOKIE, token, max_age=age, httponly=True, secure=self.secure, samesite="Lax")

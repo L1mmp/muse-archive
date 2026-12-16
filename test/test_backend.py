@@ -6,13 +6,17 @@ import shutil
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
+
+from multidict import CIMultiDict
 
 import accounts
 import admin
 import archive
 import board
 import metadata
+import muse_api
 from common import Problem
 from updates import Updates
 
@@ -57,6 +61,41 @@ class StoreTests(unittest.TestCase):
             "d2f4eb925cd2bed7185b458fc81aafcc8e7cd5194c2f3cb0c999c06ced2413cd"
             "c2485cc6467d6f1a4a8d9973e04d386a3f7a2edbaa40d4a80e299edd6ab0f8c9",
         )
+
+    def test_api_token_persists_as_hash_and_expires(self):
+        path = self.root / "accounts.sqlite"
+        db = accounts.connect(path)
+        with db:
+            db.execute("INSERT INTO accounts VALUES ('first','salt','hash')")
+        auth = accounts.Auth(db, False)
+        with patch("accounts.time.time", return_value=1000):
+            _, token = auth.create_token("first", "PC")
+        db.close()
+        self.assertNotIn(token.encode(), path.read_bytes())
+
+        db = accounts.connect(path)
+        self.addCleanup(db.close)
+        auth = accounts.Auth(db, False)
+        request = SimpleNamespace(headers=CIMultiDict(Authorization="bearer " + token), cookies={})
+        with patch("accounts.time.time", return_value=1001):
+            self.assertEqual(auth.session(request), "first")
+            request.headers.add("Authorization", "Bearer " + token)
+            with self.assertRaises(Problem):
+                auth.session(request)
+            request.headers.popone("Authorization")
+        with patch("accounts.time.time", return_value=1000 + accounts.API_TOKEN_LIFETIME):
+            self.assertEqual(auth.tokens("first"), [])
+            with self.assertRaises(Problem) as denied:
+                auth.session(request)
+            self.assertEqual(denied.exception.status, 401)
+
+    def test_client_rejects_unsafe_origins(self):
+        path = self.root / ".env"
+        for origin in ("http://archive.example.com", "https://example.com/path", "https://a@b", ""):
+            with self.subTest(origin=origin):
+                path.write_text(f"MUSE_API_URL={origin}\nMUSE_API_TOKEN=muse_" + "a" * 64)
+                with self.assertRaises(ValueError):
+                    muse_api.settings(path)
 
     def test_checklist_keeps_model_marks_and_rejects_stale_version(self):
         db = accounts.connect(self.root / "accounts.sqlite")

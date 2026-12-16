@@ -1217,6 +1217,7 @@ document.addEventListener('focusout',()=>{
 });
 reducedMotion.addEventListener('change',syncPreviewMotion);
 dialog.addEventListener('close',()=>{
+  if(!dialog.open && $('#tokens')) $('#panel').replaceChildren();
   if(pendingSwitch) refreshLive();
   dialog.classList.remove('viewer');
   dialog.onkeydown=null;
@@ -1233,6 +1234,76 @@ function playbackSettled(event){
 }
 for(const name of ['pause','ended','error']) $('#main').addEventListener(name,playbackSettled,true);
 function panel(title,body){$('#panel').innerHTML=`<div class="dialoghead"><h2 id="dialog-title">${title}</h2><button class="iconbtn" aria-label="Закрыть" id="dismiss">${ico('close')}</button></div>${body}`;if(!dialog.open)dialog.showModal();$('#dismiss').onclick=()=>dialog.close();syncVideoPreviews();}
+
+$('#api-tokens').insertAdjacentHTML('afterbegin',ico('prompt',17));
+$('#api-tokens').onclick=()=>{
+  closeMenu(true);
+  panel('Токены API',`<section id="tokens">
+    <p>Токен даёт доступ к чтению и изменению архива и Admin от вашего имени на 365 дней. Выход с сайта его не отключает.</p>
+    <form>
+      <label>Название токена<input name="name" required maxlength="64" placeholder="Например, Codex на ПК"></label>
+      <button class="primary" disabled>Выпустить токен</button>
+    </form>
+    <div id="token-result" hidden>
+      <p>Вставьте обе строки в .env в корне проекта. После закрытия окна токен больше не появится.</p>
+      <textarea aria-label="Строки для .env" readonly spellcheck="false" autocomplete="off" rows="5"></textarea>
+      <button class="primary">Скопировать для .env</button>
+    </div>
+    <p role="alert"></p>
+    <div id="token-list">Загрузка…</div>
+  </section>`);
+  const section=$('#tokens'), form=$('#tokens form'), result=$('#token-result');
+  const field=result.querySelector('textarea'), copy=result.querySelector('button');
+  const list=$('#token-list'), error=section.querySelector('[role=alert]');
+  copy.onclick=async ()=>{
+    try {
+      await navigator.clipboard.writeText(field.value);
+      copy.textContent='Скопировано';
+    } catch {
+      field.select();
+      copy.textContent='Скопируйте выделенный текст';
+    }
+  };
+  async function refresh(data){
+    error.textContent='';
+    section.querySelectorAll('button').forEach(button=>button.disabled=true);
+    try {
+      const {id,tokens,token}=await api('/api/tokens',data,{useModel:false});
+      if(!dialog.open || !section.isConnected) return;
+      if(token){
+        result.dataset.id=id;
+        field.value='MUSE_API_URL='+location.origin+'\nMUSE_API_TOKEN='+token;
+        form.hidden=true;
+        result.hidden=false;
+        copy.focus();
+      } else if(!result.hidden && !tokens.some(t=>t.id===result.dataset.id)){
+        field.value='';
+        result.hidden=true;
+        form.hidden=false;
+      }
+      list.innerHTML=tokens.map(t=>`<div class="token-row">
+        <div><strong>${h(t.name)}</strong><br>До ${new Date(t.expiresAt).toLocaleString('ru-RU')}</div>
+        <button class="secondary" data-id="${h(t.id)}">Отозвать</button>
+      </div>`).join('') || 'Нет активных токенов';
+    } catch(e) {
+      if(!data) list.textContent='';
+      error.textContent=e.message;
+    } finally {
+      section.querySelectorAll('button').forEach(button=>button.disabled=false);
+    }
+  }
+  form.onsubmit=event=>{
+    event.preventDefault();
+    refresh({action:'create',name:form.elements.name.value});
+  };
+  list.onclick=event=>{
+    const button=event.target.closest('button');
+    if(button && confirm('Отозвать токен «'+button.parentElement.querySelector('strong').textContent+'»?')){
+      refresh({action:'revoke',id:button.dataset.id});
+    }
+  };
+  refresh();
+};
 
 let updateInfo, updateTimer, updateRequest=0, updateError='';
 let updateSubmitting=false, updateDisconnected=false, updateUnconfirmed=false;

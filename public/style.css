@@ -218,6 +218,13 @@ button:disabled { opacity: .6; cursor: default }
 dialog { background: var(--raised); color: inherit; border: 1px solid var(--hover); border-radius: 9px; padding: 24px; width: min(510px,94vw); max-height: 90dvh }
 dialog::backdrop { background: #000b; backdrop-filter: blur(3px) }
 .dialoghead { margin-bottom: 17px }
+#tokens { font-size: 13px; overflow-wrap: anywhere }
+#tokens p { color: var(--secondary-text) }
+#tokens [role=alert]:not(:empty) { color: var(--iris); margin-top: 12px }
+#token-result,#token-list { margin-top: 18px }
+#token-result textarea { margin: 8px 0; font: 13px/1.5 var(--mono) }
+.token-row { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 12px 0; border-top: 1px solid var(--line); color: var(--muted) }
+.token-row strong { color: var(--text) }
 .site-update { font-size: 13px }
 .site-update p:not(:empty)+p:not(:empty) { margin-top: 12px }
 #update-version { color: var(--muted); font: 12px var(--mono) }
