@@ -50,6 +50,7 @@ record_progress() {
           *'timed out'*|*'Timeout was reached'*) reason=timeout ;;
           *'No matching distribution'*|*'Could not find a version'*|*'ResolutionImpossible'*) reason=dependency ;;
           *'No module named'*) reason=module ;;
+          *'Python.h: No such file or directory'*) reason=python-headers ;;
           *'No such file or directory'*) reason=missing ;;
           *'already occupied'*) reason=port ;;
           *'Another Muse Archive installation'*) reason=locked ;;

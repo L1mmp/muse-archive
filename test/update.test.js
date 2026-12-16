@@ -160,6 +160,12 @@ test('both archive accounts can queue a fixed update and monitor it across resta
   assert.match(failure.error, /Предыдущая версия восстановлена/);
   assert.doesNotMatch(JSON.stringify(failure), /private/);
   await writeFile(statusFile, JSON.stringify({
+    state: 'failed', updatedAt, step: 'pip', reason: 'python-headers', stderr: 'private'
+  }));
+  const pipFailure = (await (await get(owner)).json()).status;
+  assert.match(pipFailure.error, /requirements\.txt.*\n.*Python\.h.*python3-dev/);
+  assert.doesNotMatch(JSON.stringify(pipFailure), /private/);
+  await writeFile(statusFile, JSON.stringify({
     state: 'failed', updatedAt, step: ['check'], reason: 'private', exitCode: true, location: 'private', invocation: 'private'
   }));
   assert.deepEqual((await (await get(owner)).json()).status, { state: 'failed', updatedAt });

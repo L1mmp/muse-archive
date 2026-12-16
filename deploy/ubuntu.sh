@@ -102,7 +102,8 @@ ensure_packages() {
 
 source "$src/deploy/files.sh"
 echo "Muse Archive step: packages"
-ensure_packages build-essential curl iproute2 ca-certificates git libimage-exiftool-perl python3 python3-venv python3-aiohttp python3-dotenv python3-yarl
+# TgCrypto builds a C extension on Python 3.12 and needs Python.h as well as a compiler.
+ensure_packages build-essential curl iproute2 ca-certificates git libimage-exiftool-perl python3 python3-dev python3-venv python3-aiohttp python3-dotenv python3-yarl
 
 echo "Muse Archive step: settings"
 id muse-archive >/dev/null 2>&1 || useradd --system --user-group --home-dir "$state" --shell /usr/sbin/nologin muse-archive
