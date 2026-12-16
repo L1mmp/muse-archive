@@ -146,6 +146,23 @@ test('both archive accounts can queue a fixed update and monitor it across resta
   await writeFile(statusFile, JSON.stringify({ state: 'failed', commit: null, updatedAt }));
   await rm(marker);
   assert.deepEqual((await (await get(owner)).json()).status, { state: 'failed', updatedAt });
+  await writeFile(statusFile, JSON.stringify({
+    state: 'failed', commit: deployedVersion, updatedAt, step: 'check', reason: 'permission',
+    exitCode: 1, location: 'ubuntu.sh 155', rollback: 'restored', stderr: 'private', invocation: 'c'.repeat(32)
+  }));
+  const failure = (await (await get(owner)).json()).status;
+  assert.equal(failure.version, deployedVersion);
+  assert.match(failure.error, /server\.py --check/);
+  assert.match(failure.error, /Отказано в доступе/);
+  assert.match(failure.error, /ubuntu\.sh, строка 155/);
+  assert.match(failure.error, /Код выхода 1/);
+  assert.match(failure.error, /journalctl _SYSTEMD_INVOCATION_ID=c{32}/);
+  assert.match(failure.error, /Предыдущая версия восстановлена/);
+  assert.doesNotMatch(JSON.stringify(failure), /private/);
+  await writeFile(statusFile, JSON.stringify({
+    state: 'failed', updatedAt, step: ['check'], reason: 'private', exitCode: true, location: 'private', invocation: 'private'
+  }));
+  assert.deepEqual((await (await get(owner)).json()).status, { state: 'failed', updatedAt });
 
   const staleDate = new Date(Date.now() - 23 * 60 * 1000);
   const saveModel = () => send(archive.base, '/api/model', { name: 'Saved' }, { Cookie: collaborator });

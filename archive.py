@@ -388,10 +388,16 @@ def is_mp4(path):
     return False
 
 
-async def save_video(base, query, receive):
+async def save_video(base, query, receive, *, source_id=None):
+    # Each model has its own video directory. A retry should reopen its existing
+    # working copy, even if the team has since replaced the MP4 with a final cut.
+    if source_id:
+        existing = base / "videos" / source_id / "item.json"
+        if existing.is_file():
+            return read(existing)
     entry = find(base, query["item"]) if "item" in query else None
     require(not entry or entry.item["kind"] == "video", "Видео не найдено.", 404)
-    old = entry.item if entry else {"kind": "video", "id": uid(), "body": "", "url": "", "links": []}
+    old = entry.item if entry else {"kind": "video", "id": source_id or uid(), "body": "", "url": "", "links": []}
     title = text(query.get("title", old.get("title", "")), 160)
     require(title, "Добавьте название.")
     stage = base / "videos" / (".stage-" + uid())

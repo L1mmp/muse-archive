@@ -12,6 +12,7 @@ test('desktop groups archive and model links and keeps shortcuts visible', async
   await expect(page.getByRole('heading', { level: 1 })).toHaveText('Видеолента');
   await expect(nav.locator('details a[href="#feed"]')).toHaveCount(0);
   const routes = [
+    ['Видеоисходники', 'knowledge/videos', 'Видеоисходники'],
     ['Материалы', 'library', 'Все материалы'],
     ['Избранное', 'favorites', 'Избранное'],
     ['Карта связей', 'map', 'Карта связей'],
@@ -52,6 +53,27 @@ test('settings close when search opens and theme survives reload', async ({ page
   await expect(page.getByLabel('Логин')).toBeVisible();
 });
 
+test('update failure shows the failed version and clears its details on retry', async ({ page }) => {
+  const status = {
+    state: 'failed', version: 'b'.repeat(40), updatedAt: '2026-12-16T20:20:39Z',
+    error: 'Ошибка проверки Python\nОтказано в доступе.\nubuntu.sh, строка 155\nКод выхода 1'
+  };
+  await page.route('**/api/update', route => {
+    if (route.request().method() === 'POST') status.state = 'queued';
+    return route.fulfill({ json: { allowed: true, available: true, currentVersion: 'a'.repeat(40), status } });
+  });
+  await page.reload();
+  await page.getByLabel('Настройки').click();
+  await page.getByRole('button', { name: 'Обновить с GitHub' }).click();
+  const dialog = page.getByRole('dialog');
+  await expect(dialog.locator('#update-version')).toContainText('aaaaaaa');
+  await expect(dialog.getByRole('alert')).toContainText('bbbbbbb');
+  await expect(dialog.getByRole('alert')).toContainText(status.error);
+  await dialog.getByRole('button', { name: 'Запустить обновление' }).click();
+  await expect(dialog.getByRole('status')).toContainText('Запрос принят');
+  await expect(dialog.getByRole('alert')).toBeEmpty();
+});
+
 test.describe('phone', () => {
   test.use({ viewport: { width: 320, height: 640 }, isMobile: true, hasTouch: true });
 
@@ -62,7 +84,7 @@ test.describe('phone', () => {
     await nav.getByRole('link', { name: 'Видеолента' }).tap();
     await expect(page).toHaveURL('/#feed');
     await sections.tap();
-    await expect(nav.getByRole('link')).toHaveCount(9);
+    await expect(nav.getByRole('link')).toHaveCount(10);
     await expect(nav.getByRole('link', { name: 'Гайдлайн' })).toBeInViewport({ ratio: 1 });
     await nav.getByRole('link', { name: 'Материалы' }).tap();
     await page.getByLabel('Перейти в папку').selectOption('folder/prompt');

@@ -229,7 +229,8 @@ dialog::backdrop { background: #000b; backdrop-filter: blur(3px) }
 .site-update p:not(:empty)+p:not(:empty) { margin-top: 12px }
 #update-version { color: var(--muted); font: 12px var(--mono) }
 #update-state { color: var(--secondary-text) }
-#update-error { color: light-dark(#994200,#ffad54) }
+#update-error { color: light-dark(#994200,#ffad54); white-space: pre-line; overflow-wrap: anywhere }
+#update-error:not(:empty) { padding: 12px; background: var(--bg); border-radius: 9px }
 #update-confirm:disabled { opacity: .55; cursor: default }
 form label:not(.check) { display: grid; gap: 5px; margin: 12px 0; font-size: 13px }
 input:not([type=checkbox]),textarea,select { width: 100%; background: light-dark(#fafafa,#090909); border: 1px solid var(--hover); border-radius: 5px; padding: 9px; font-size: 14px }
@@ -606,7 +607,7 @@ main:has(#feed) { padding-block: 20px }
 #feed .pagehead { margin: 6px 0 18px }
 #feed h1 { font-size: clamp(25px, 2.4vw, 32px) }
 #feed .primary { flex: none; padding: 10px 12px }
-.feed-tabs { display: flex; justify-content: space-between; gap: 8px; border-bottom: 1px solid var(--line); font-size: 13px; font-weight: 550; color: var(--secondary-text) }
+.feed-tabs { display: flex; justify-content: space-between; gap: 5px; border-bottom: 1px solid var(--line); font-size: 13px; font-weight: 550; color: var(--secondary-text) }
 .feed-tabs a { display: flex; align-items: center; justify-content: center; min-height: 44px; gap: 5px; border-bottom: 2px solid transparent; margin-bottom: -1px }
 .feed-tabs a:hover { color: var(--text) }
 .feed-tabs a[aria-current] { color: var(--iris); border-bottom-color: currentColor }
@@ -666,7 +667,17 @@ main:has(#feed) { padding-block: 20px }
 }
 .feed-time input::-webkit-slider-thumb { appearance: none; background: white; width: 11px; height: 11px; border-radius: 50% }
 .feed-time input::-moz-range-thumb { background: white; width: 11px; height: 11px; border: 0; border-radius: 50% }
-.feed-actions button { display: flex; align-items: center; justify-content: center; gap: 7px; flex: 1; min-height: 52px; border-radius: 28px; font-size: 15px; font-weight: 600; background: #ffffff26; border: 1px solid #ffffff45; backdrop-filter: blur(10px) }
+.feed-actions button,.feed-actions a { display: flex; align-items: center; justify-content: center; gap: 7px; flex: 1; min-height: 52px; border-radius: 28px; font-size: 15px; font-weight: 600; background: #ffffff26; border: 1px solid #ffffff45; backdrop-filter: blur(10px) }
+.feed-actions a[data-download] { flex: 1.5; font-size: 13px }
+.feed-actions button[data-use] { background: white; color: #242323; font-size: 14px }
+.feed-card .feed-completion { width: 100%; margin-top: 9px; border-radius: 22px; background: #e2f6e8; color: #194d36; font-size: 14px; font-weight: 600; pointer-events: auto }
+.feed-card:has([data-download]) .feed-completion { background: transparent; color: white; text-decoration: underline; text-underline-offset: 3px }
+.feed-actions a:hover,.feed-card .feed-completion:hover { filter: brightness(1.1) }
+.feed-tools { container-type: inline-size }
+.feed-tools .secondary { white-space: nowrap }
+@container (max-width: 380px) {
+  .feed-tabs a { flex-direction: column; padding: 3px 0; gap: 2px }
+}
 .feed-actions [data-vote="like"] { background: #df3756; border-color: transparent }
 .feed-actions [data-vote="like"] svg { fill: currentColor }
 .feed-actions button[aria-pressed=true] { box-shadow: inset 0 0 0 2px white }
@@ -718,5 +729,5 @@ main:has(#feed) { padding-block: 20px }
 }
 @media(max-width: 350px) {
   .feed-tabs { font-size: 11px }
-  .feed-tabs a { flex-wrap: wrap; align-content: center }
+  .feed-tabs a { gap: 1px }
 }

@@ -1,7 +1,12 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-fail() { echo "$*" >&2; exit 1; }
+fail() {
+  echo "$*" >&2
+  echo "Muse Archive failure: ubuntu.sh ${BASH_LINENO[0]}" >&2
+  exit 1
+}
+trap 'echo "Muse Archive failure: ubuntu.sh $LINENO" >&2' ERR
 [[ $EUID == 0 ]] || fail "Run with sudo."
 source /etc/os-release
 [[ $ID == ubuntu && $VERSION_ID == 24.04 ]] || fail "Expected Ubuntu 24.04."
@@ -45,7 +50,7 @@ probe() {
 
 cleanup() {
   local status=$? restored=0 target
-  trap - EXIT INT TERM
+  trap - EXIT INT TERM ERR
   if (( status && switching )); then
     echo "Muse Archive update failed. Restoring the previous installation." >&2
     if (( update_start_attempted )); then systemctl stop "$update_path" || restored=1; fi
@@ -70,6 +75,7 @@ cleanup() {
       echo "Rollback needs attention. Remaining deployment files are in $stage." >&2
       exit "$status"
     fi
+    echo "Muse Archive rollback completed." >&2
   fi
   rm -rf -- "$stage"
   exit "$status"
@@ -95,8 +101,10 @@ ensure_packages() {
 }
 
 source "$src/deploy/files.sh"
+echo "Muse Archive step: packages"
 ensure_packages curl iproute2 ca-certificates git libimage-exiftool-perl python3 python3-venv python3-aiohttp python3-dotenv python3-yarl
 
+echo "Muse Archive step: settings"
 id muse-archive >/dev/null 2>&1 || useradd --system --user-group --home-dir "$state" --shell /usr/sbin/nologin muse-archive
 install -d -o muse-archive -g muse-archive -m 0700 "$state"
 install -d -o root -g muse-archive -m 0750 "$update_state"
@@ -119,35 +127,44 @@ if [[ -f $settings ]]; then
   [[ $db_path == /* ]] || db_path="$app/$db_path"
   vault_path=${settings_values[3]:-vault}
   [[ $vault_path == /* ]] || vault_path="$app/$vault_path"
+  echo "Muse Archive step: vault"
   runuser -u muse-archive -- /usr/bin/test -r "$vault_path/master-spec/model.json" ||
     fail "Could not read the existing vault at $vault_path. Check its path and storage before upgrading."
 fi
 
+echo "Muse Archive step: settings"
 port=${requested_port:-$previous_port}
 origin=${requested_origin:-$previous_origin}
 [[ $port =~ ^[1-9][0-9]{0,4}$ ]] && (( port >= 1024 && port <= 65535 )) || fail "Invalid loopback port."
+echo "Muse Archive step: files"
 for file in "${app_files[@]}"; do
   install -m 0644 "$src/$file" "$stage/app/$file"
 done
+echo "Muse Archive step: venv"
 python_bin="$app/.venv/bin/python"
 install -d -m 0755 "$app"
 if [[ ! -x $python_bin ]]; then
   /usr/bin/python3 -m venv "$app/.venv"
 fi
+echo "Muse Archive step: pip"
 "$python_bin" -m pip install --disable-pip-version-check --no-input --quiet -r "$stage/app/requirements.txt"
+echo "Muse Archive step: permissions"
 # The installer runs with umask 077. Repair existing environments on retry too.
 chgrp -hR muse-archive "$app/.venv"
 chmod -R g=rX,o= "$app/.venv"
 staged_server() {
   runuser -u muse-archive -- "$python_bin" -s -B -X utf8 "$stage/app/server.py" "$@"
 }
+echo "Muse Archive step: check"
 staged_server --check || fail "Python or SQLite check failed. The installed version has not been replaced."
 normalize_origin() {
   staged_server --normalize-origin "$1"
 }
+echo "Muse Archive step: origin"
 origin=$(normalize_origin "$origin") || fail "Expected an HTTPS origin or an empty value for SSH access."
 previous_origin=$(normalize_origin "$previous_origin")
 
+echo "Muse Archive step: port"
 listeners=$(ss -H -ltnp "sport = :$port")
 if [[ -n $listeners ]]; then
   pid=$(systemctl show "$unit" -p MainPID --value || true)
@@ -157,6 +174,7 @@ if [[ -n $listeners ]]; then
   done <<<"$listeners"
 fi
 
+echo "Muse Archive step: database"
 if [[ -f $settings || -e $db_path || -L $db_path ]]; then
   staged_server --verify-db "$db_path" || fail "Could not verify the two accounts and sessions in $db_path. Check the existing database before upgrading."
 else
@@ -171,6 +189,7 @@ else
   MUSE_DB_PATH="$db_path" staged_server --init-accounts
 fi
 unset MUSE_PASSWORD_1 MUSE_PASSWORD_2 MUSE_LOGIN_1 MUSE_LOGIN_2
+echo "Muse Archive step: prepare"
 
 if [[ ! -f $settings ]]; then
   cat >"$stage/environment" <<EOF
@@ -222,6 +241,7 @@ for unit_file in "$unit" "$update_path" muse-archive-update.service; do
     staged+=("$stage/$unit_file")
   fi
 done
+echo "Muse Archive step: backup"
 for target in "${targets[@]}"; do
   if [[ -e $target || -L $target ]]; then
     install -d "$(dirname "$stage/backup$target")"
@@ -231,19 +251,24 @@ for target in "${targets[@]}"; do
 done
 
 if systemctl is-active --quiet "$unit"; then previous_active=1; fi
+echo "Muse Archive step: stop"
 switching=1
 if [[ -f $unit_path ]] || (( previous_active )); then
   systemctl stop "$unit"
 fi
+echo "Muse Archive step: replace"
 for index in "${!targets[@]}"; do
   changed_files+=("${targets[$index]}")
   mv -Tf -- "${staged[$index]}" "${targets[$index]}"
 done
+echo "Muse Archive step: restart"
 systemctl daemon-reload
 restart_attempted=1
 systemctl restart "$unit"
+echo "Muse Archive step: health"
 probe "$port" "$origin" || fail "The new service did not return HTTP 200 on 127.0.0.1:$port."
 systemctl is-active --quiet "$unit" || fail "The new Muse Archive systemd service is inactive."
+echo "Muse Archive step: enable"
 if ! systemctl is-enabled --quiet "$unit"; then
   enable_attempted=1
   systemctl enable "$unit"

@@ -85,7 +85,7 @@ let events, serverRevision, pollTimer, refreshRequested=false, refreshing=false,
 let reloadPending=false, saving=0, refreshAfterVideo=false;
 const route = () => location.hash.slice(1) || 'overview';
 const inAdmin = () => route().split('/')[0] === 'admin';
-const inFeed = () => route().split('/')[0] === 'feed';
+const inFeed = () => route().split('/')[0] === 'feed' || route() === 'knowledge/videos';
 let admin, archiveHash = '#overview';
 let feed;
 const modelId = new URLSearchParams(location.search).get('model') ?? 'default';
@@ -263,6 +263,7 @@ function showLogin(){
 const shortcuts = [['overview','Обзор','grid'], ['tasks','Задачи','tasks']];
 const sectionGroups = [
   ['', shortcuts],
+  ['База знаний', [['knowledge/videos','Видеоисходники','reels']]],
   ['Архив', [['library','Материалы','folder'], ['favorites','Избранное','heart'], ['map','Карта связей','map']]],
   ['Работа с моделью', [['spec','Мастер-спека','spec'], ['guide','Чеклист генерации','checklist'], ['guideline','Гайдлайн','lore']]]
 ];
@@ -303,14 +304,14 @@ function navigation() {
   $('#mode-switch').setAttribute('aria-label',activeAdmin?'Вернуться в Muse Archive':'Muse Admin');
   $('#find').hidden=emptyArchive;
   for(const link of document.querySelectorAll('#tabs a')) {
-    link.hidden=emptyArchive && !['#feed','#tasks'].includes(link.hash);
+    link.hidden=emptyArchive && !['#feed','#tasks','#knowledge/videos'].includes(link.hash);
   }
   for(const group of document.querySelectorAll('#sections .menu-group')) {
     group.hidden=!group.querySelector('a:not([hidden])');
   }
   $('.brand').href=activeAdmin?'#admin':emptyArchive?'#models':'#overview';
   const section = route().split('/')[0];
-  const active = ['folder','item'].includes(section) ? 'library' : section;
+  const active = section === 'knowledge' ? route() : ['folder','item'].includes(section) ? 'library' : section;
   for(const link of document.querySelectorAll('#tabs a, #project')) {
     if(link.hash==='#'+active) link.setAttribute('aria-current','page');
     else link.removeAttribute('aria-current');
@@ -931,10 +932,10 @@ function render(live=false){
  if(emptyArchive && !inAdmin() && !inFeed() && !['models','trash','tasks'].includes(route())) history.replaceState(null,'','/#models');
  navigation();
  if(inFeed()){
-   document.title='Видеолента · Muse Archive';
+   document.title=route()==='knowledge/videos'?'Видеоисходники · База знаний':'Видеолента · Muse Archive';
    if(feed?.section===route() && $('#feed')) return feed.refresh();
    $('#main').innerHTML='<section id="feed"></section>';
-   feed=mountFeed($('#feed'),{section:route(),api,h,ico,upload:uploadFeedVideo,notice,syncVideoPreviews});
+   feed=mountFeed($('#feed'),{section:route(),api,h,ico,upload:uploadFeedVideo,useSource,notice,syncVideoPreviews});
    syncVideoPreviews();
    return;
  }
@@ -1341,6 +1342,13 @@ function renderUpdateStatus() {
   const version=updateInfo?.currentVersion || (updateInfo?.status.state==='succeeded' && updateInfo.status.version);
   const auto=updateInfo?.automatic;
   const checked=auto?.checkedAt && new Date(auto.checkedAt).toLocaleString('ru-RU');
+  const status=updateInfo?.status;
+  const failure=[];
+  if(status?.state==='failed' && !updateSubmitting){
+    if(status.version) failure.push('Версия с ошибкой · '+status.version.slice(0,7));
+    if(status.updatedAt) failure.push(new Date(status.updatedAt).toLocaleString('ru-RU'));
+    if(status.error) failure.push(status.error);
+  }
   const message={
     unreachable:'GitHub временно недоступен. Проверка повторится автоматически.',
     paused:'Автоповтор для этой версии приостановлен. Можно повторить установку вручную или дождаться следующего коммита.',
@@ -1352,7 +1360,7 @@ function renderUpdateStatus() {
     ['#auto-update',auto ? [`Автообновление включено. Проверяем GitHub каждые ${auto.intervalSeconds} секунд.`,
       checked && 'Последняя успешная проверка — '+checked+'.',message].filter(Boolean).join(' ') : ''],
     ['#update-state',updateMessage()],
-    ['#update-error',updateError]
+    ['#update-error',[...failure,updateError].filter(Boolean).join('\n')]
   ];
   for(const [selector,value] of text) {
     const element=$(selector);
@@ -1484,6 +1492,34 @@ function uploadMp4(file,url,progress) {
 function validateMp4(file){
   if(!file || (!/\.mp4$/i.test(file.name) && file.type!=='video/mp4')) throw Error('Выберите файл MP4.');
   if(file.size>64*1024*1024) throw Error('Максимальный размер MP4 — 64 МиБ.');
+}
+async function useSource(video){
+  $('.feed-screen video')?.pause();
+  panel('Добавить в модель',`<form id="form">
+    <p class="bodytext">${h(video.title)}</p>
+    <label>Модель<select name="model" required disabled><option>Загружаем модели…</option></select></label>
+    <p>Откроется рабочая копия в папке «Видео» выбранной модели. Оригинал останется в базе знаний.</p>
+    <div id="error" role="alert"></div>
+    <div class="formfoot"><button class="primary" type="submit" disabled>Открыть в модели</button></div>
+  </form>`);
+  const form=$('#form');
+  const picker=form.elements.model;
+  try {
+    const models=await api('/api/models',undefined,{useModel:false});
+    if(!form.isConnected) return;
+    if(!models.length) throw Error('Сначала создайте модель.');
+    picker.replaceChildren(...models.map(m=>new Option(m.name,m.id,false,m.id===modelId)));
+    picker.disabled=false;
+    form.querySelector('[type=submit]').disabled=false;
+  } catch(error) {
+    if(form.isConnected) form.querySelector('#error').textContent=error.message;
+    return;
+  }
+  submit(async data=>{
+    const model=data.get('model');
+    const item=await api(modelUrl('/api/feed/use',model),{id:video.id},{useModel:false});
+    return modelUrl('/#item/'+encodeURIComponent(item.id),model);
+  },url=>location.assign(url));
 }
 function uploadFeedVideo(refresh){
   $('.feed-screen video')?.pause();

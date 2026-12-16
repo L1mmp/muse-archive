@@ -24,9 +24,16 @@ class Feed:
                 vote TEXT CHECK (vote IN ('like', 'dislike')),
                 PRIMARY KEY (video, login)
             ) STRICT;
+            CREATE TABLE IF NOT EXISTS feed_completed (
+                video TEXT PRIMARY KEY REFERENCES feed_videos(id),
+                completed_at TEXT NOT NULL
+            ) STRICT;
+            CREATE VIEW IF NOT EXISTS feed_approved AS
+                SELECT video FROM feed_reviews WHERE vote = 'like'
+                GROUP BY video HAVING count(*) = 2;
         """)
 
-    def videos(self, login):
+    def videos(self, login, include_completed=False):
         return [
             {
                 "id": row["id"],
@@ -37,15 +44,18 @@ class Feed:
                 "watched": bool(row["watched"]),
                 "vote": row["vote"],
                 "approved": bool(row["approved"]),
+                "completedAt": row["completed_at"],
             }
             for row in self.db.execute("""
                 SELECT v.*, r.login IS NOT NULL AS watched, r.vote,
-                       (SELECT count(*) FROM feed_reviews
-                         WHERE video = v.id AND vote = 'like') = 2 AS approved
+                       a.video IS NOT NULL AND c.video IS NULL AS approved, c.completed_at
                   FROM feed_videos AS v
                   LEFT JOIN feed_reviews AS r ON r.video = v.id AND r.login = ?
+                  LEFT JOIN feed_approved AS a ON a.video = v.id
+                  LEFT JOIN feed_completed AS c ON c.video = v.id
+                 WHERE ? OR c.video IS NULL
                  ORDER BY v.created_at DESC, v.rowid DESC
-            """, (login,))
+            """, (login, include_completed))
         ]
 
     async def upload(self, login, title, receive, upload_key=None):
@@ -81,6 +91,16 @@ class Feed:
         require(not file.is_symlink(), "Видео не найдено.", 404)
         return file
 
+    def source(self, ident):
+        file = self.file(ident)
+        row = self.db.execute("""
+            SELECT title FROM feed_videos v JOIN feed_completed c ON c.video = v.id
+            WHERE v.id = ?
+        """, (ident,)).fetchone()
+        require(row, "Исходник уже вернули в Approve.", 409)
+        require(file.is_file(), "Файл исходника не найден.", 404)
+        return file, row["title"]
+
     def require_video(self, ident):
         require(
             isinstance(ident, str) and UUID.fullmatch(ident)
@@ -89,12 +109,36 @@ class Feed:
             404,
         )
 
+    def set_completed(self, data):
+        ident = data.get("id")
+        require(data.keys() == {"id", "completed"} and type(data["completed"]) is bool)
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            self.require_video(ident)
+            if not data["completed"]:
+                return bool(self.db.execute("DELETE FROM feed_completed WHERE video = ?", (ident,)).rowcount)
+            require(
+                self.db.execute("SELECT 1 FROM feed_approved WHERE video = ?", (ident,)).fetchone(),
+                "В «Готово» можно перенести только видео с двумя лайками.",
+                409,
+            )
+            return bool(self.db.execute(
+                "INSERT INTO feed_completed VALUES (?, ?) ON CONFLICT(video) DO NOTHING",
+                (ident, timestamp()),
+            ).rowcount)
+
     def review(self, login, data):
         ident = data.get("id")
         vote = data.get("vote")
         require(data.keys() <= {"id", "vote"} and ("vote" not in data or vote in ("like", "dislike")))
-        self.require_video(ident)
         with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            self.require_video(ident)
+            require(
+                not self.db.execute("SELECT 1 FROM feed_completed WHERE video = ?", (ident,)).fetchone(),
+                "Видео уже в «Готово». Верните его в Approve, чтобы изменить оценку.",
+                409,
+            )
             changed = self.db.execute("""
                 INSERT INTO feed_reviews (video, login, vote) VALUES (?, ?, ?)
                 ON CONFLICT (video, login) DO UPDATE SET vote = excluded.vote

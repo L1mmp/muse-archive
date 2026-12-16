@@ -61,6 +61,8 @@ LIMITS = {
     "/api/admin": 7 * MIB,
     "/api/favorites": 1024,
     "/api/feed/review": 1024,
+    "/api/feed/completion": 1024,
+    "/api/feed/use": 1024,
     "/api/model": 512 * 1024,
     "/api/models": 512 * 1024,
     "/api/models/trash": 4096,
@@ -385,7 +387,7 @@ class Muse:
             raise Problem(
                 503, "Архив обновляется. Повторите сохранение через несколько секунд.", **{"Retry-After": "5"}
             )
-        upload = bool(item or video or meta or telegram)
+        upload = bool(item or video or meta or telegram or route == "/api/feed/use")
         if upload and self.updates.uploading:
             raise Problem(503, "Архив обрабатывает другую загрузку. Попробуйте позже.", **{"Retry-After": "5"})
         if upload:
@@ -417,7 +419,7 @@ class Muse:
         if route == "/api/tasks":
             return web.json_response(board.tasks(self.db, login))
         if route == "/api/feed":
-            return web.json_response(self.feed.videos(login))
+            return web.json_response(self.feed.videos(login, req.query.get("includeCompleted") == "1"))
         if route.startswith("/api/feed/media/"):
             return await serve_file(req, self.feed.file(route.removeprefix("/api/feed/media/")))
         if route == "/api/guideline":
@@ -509,6 +511,19 @@ class Muse:
         elif route == "/api/feed/review":
             changed = self.feed.review(login, data)
             result = {"ok": True}
+        elif route == "/api/feed/completion":
+            changed = self.feed.set_completed(data)
+            result = {"ok": True}
+        elif route == "/api/feed/use":
+            require(data.keys() == {"id"})
+            base, _ = self.vault.record(model)
+            source, title = self.feed.source(data["id"])
+
+            async def copy_source(file):
+                await asyncio.to_thread(shutil.copyfile, source, file)
+                check()
+
+            result = await archive.save_video(base, {"title": title}, copy_source, source_id=data["id"])
         elif route == "/api/guideline":
             self.vault.record(model)
             result = board.save_guideline(self.db, model, data)
