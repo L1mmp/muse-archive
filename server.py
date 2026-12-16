@@ -152,6 +152,7 @@ async def receive_telegram(req, store, check, revision, passcode):
     total = 0
     seen = set()
     try:
+        store.diagnostic("telegram-upload", "Начат приём файлов")
         reader = await req.multipart()
         async for part in reader:
             if part.name == "revision":
@@ -202,7 +203,13 @@ async def receive_telegram(req, store, check, revision, passcode):
         result = admin.register_telegram(store, user, session, revision)
         store.diagnostic("telegram-import", "Импорт завершён успешно")
         return result
-    except Problem:
+    except Problem as error:
+        # Validation and availability errors used to be invisible in the UI.
+        # Keep the original response, but leave a safe explanation for admins.
+        try:
+            store.diagnostic("telegram-upload", f"HTTP {error.status}: {diagnostic_error(error)}")
+        except Exception:
+            logging.getLogger(__name__).warning("Could not write Telegram diagnostic", exc_info=True)
         raise
     except Exception as error:
         store.diagnostic("telegram-upload", diagnostic_error(error))
