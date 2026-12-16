@@ -60,6 +60,7 @@ LIMITS = {
     "/api/tasks": 65536,
     "/api/guideline": MIB,
     "/api/admin": 7 * MIB,
+    "/api/admin/logs": 256,
     "/api/favorites": 1024,
     "/api/feed/review": 1024,
     "/api/feed/completion": 1024,
@@ -72,6 +73,37 @@ LIMITS = {
 TELEGRAM_UPLOAD_LIMIT = 512 * MIB
 TELEGRAM_MAX_FILES = 20000
 TELEGRAM_MAX_PATH = 512
+TELEGRAM_CLIENT_ERRORS = {
+    "size": "Папка больше 512 МиБ. Браузер не начал загрузку.",
+    "network": "Сервер не ответил на загрузку папки.",
+    "abort": "Загрузка прервана в браузере.",
+    "timeout": "Истекло время ожидания ответа на загрузку.",
+    "send": "Браузер не смог отправить папку.",
+    "response": "Браузер не получил подтверждение импорта.",
+}
+
+
+def report_telegram_failure(store, data):
+    # Never accept free-form messages, filenames or response bodies from the browser.
+    reason, status, workspace = data.get("reason"), data.get("status"), data.get("workspace")
+    require(data.keys() == {"reason", "status", "workspace"})
+    require(isinstance(workspace, str) and workspace)
+    require(isinstance(reason, str) and reason in TELEGRAM_CLIENT_ERRORS)
+    require(type(status) is int and (100 <= status <= 599 if reason == "response" else status == 0))
+    prefix = f"HTTP {status}: " if status else ""
+    store.diagnostic("telegram-browser", prefix + TELEGRAM_CLIENT_ERRORS[reason], workspace=workspace)
+
+
+def record_telegram_upload(request, detail):
+    store = request.get("telegram_store")
+    if store is None:
+        return False
+    try:
+        store.diagnostic("telegram-upload", detail)
+        return True
+    except Exception:
+        logging.getLogger(__name__).warning("Could not write Telegram diagnostic", exc_info=True)
+        return False
 
 
 def normalize_origin(raw):
@@ -203,17 +235,6 @@ async def receive_telegram(req, store, check, revision, passcode):
         result = admin.register_telegram(store, user, session, revision)
         store.diagnostic("telegram-import", "Импорт завершён успешно")
         return result
-    except Problem as error:
-        # Validation and availability errors used to be invisible in the UI.
-        # Keep the original response, but leave a safe explanation for admins.
-        try:
-            store.diagnostic("telegram-upload", f"HTTP {error.status}: {diagnostic_error(error)}")
-        except Exception:
-            logging.getLogger(__name__).warning("Could not write Telegram diagnostic", exc_info=True)
-        raise
-    except Exception as error:
-        store.diagnostic("telegram-upload", diagnostic_error(error))
-        raise
     finally:
         shutil.rmtree(root, ignore_errors=True)
 
@@ -326,19 +347,24 @@ class Muse:
         return self.stores[login]
 
     async def handle(self, request):
+        headers = {}
         try:
             return await self.dispatch(request)
         except Problem as error:
-            response = web.json_response({"error": str(error)}, status=error.status, headers=error.headers)
+            status, message, headers = error.status, str(error), error.headers
         except (UnicodeError, RecursionError, OverflowError):
-            response = web.json_response({"error": "Проверьте данные запроса."}, status=400)
+            status, message = 400, "Проверьте данные запроса."
         except TimeoutError:
-            response = web.json_response({"error": "Истекло время загрузки."}, status=408)
-        except (ConnectionError, web.HTTPException):
+            status, message = 408, "Истекло время загрузки."
+        except (ConnectionError, web.HTTPException) as error:
+            record_telegram_upload(request, type(error).__name__)
             raise
         except Exception:
             logging.getLogger(__name__).exception("Muse Archive request failed")
-            response = web.json_response({"error": "Не удалось прочитать или сохранить архив."}, status=500)
+            status, message = 500, "Не удалось прочитать или сохранить архив."
+        if record_telegram_upload(request, f"HTTP {status}: {message}"):
+            headers["X-Muse-Diagnostic"] = "recorded"
+        response = web.json_response({"error": message}, status=status, headers=headers)
         if not request.content.at_eof():
             response.force_close()
         return response
@@ -393,10 +419,8 @@ class Muse:
         meta = re.fullmatch("/api/metadata/(info|preview|apply|restore)", route)
         item = route == "/api/items" or route.startswith("/api/items/")
         if telegram:
-            try:
-                self.store(login).diagnostic("telegram-upload", "HTTP-запрос импорта получен")
-            except Exception:
-                logging.getLogger(__name__).warning("Could not write Telegram request diagnostic", exc_info=True)
+            req["telegram_store"] = self.store(login)
+            record_telegram_upload(req, "HTTP-запрос импорта получен")
             require(req.content_type == "multipart/form-data", "Выберите папку tdata.", 415)
         elif video:
             require(req.content_type == "video/mp4", "Выберите файл MP4.", 415)
@@ -411,7 +435,7 @@ class Muse:
                 self.auth.logout(req, response)
             return response
         require(route in LIMITS or telegram or video or meta or item, "Материал не найден.", 404)
-        if route in ("/api/admin", "/api/tokens"):
+        if route in ("/api/admin", "/api/admin/logs", "/api/tokens"):
             require(req.headers.get("Origin") == origin, "Запрос отклонён.", 403)
         if self.updates.busy(self.updates.state()):
             raise Problem(
@@ -518,6 +542,9 @@ class Muse:
 
         data = await body(req, LIMITS.get(route, 65 * MIB))
         check()
+        if route == "/api/admin/logs":
+            report_telegram_failure(self.store(login), data)
+            return web.json_response({"ok": True})
         if route == "/api/tokens":
             if data.get("action") == "create":
                 ident, token = self.auth.create_token(login, data.get("name"))

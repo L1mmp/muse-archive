@@ -15,6 +15,7 @@ export function createAdmin({ api, h, ico, panel, notice, dialog }) {
   const request = data => api('/api/admin', data, { useModel:false });
   const $ = selector => root.querySelector(selector);
   const drafts = new Map(), library = [], templates = {};
+  const pendingReports = new Set(), localFailures = [];
   let version = 0, root, section, accountId, state, disposed = false, writing;
   let query = '', scope = 'all', order = 'id', view = 'grid';
 
@@ -22,6 +23,7 @@ export function createAdmin({ api, h, ico, panel, notice, dialog }) {
     for (const file of files) URL.revokeObjectURL(file.url);
   }
   function reset() {
+    localFailures.length = 0;
     release(library.splice(0));
     for (const files of drafts.values()) release(files);
     drafts.clear();
@@ -139,6 +141,19 @@ export function createAdmin({ api, h, ico, panel, notice, dialog }) {
     else body.innerHTML = '<div class="admin-box box"><h2>Нет комментариев</h2><p>Загрузка и публикация комментариев в Telegram отключены.</p></div>';
   }
 
+  function reportFailure(workspace, reason, detail, status = 0) {
+    if (disposed || workspace !== state.revision.split('-')[0]) return;
+    const createdAt = new Date().toISOString();
+    const report = api('/api/admin/logs', {workspace, reason, status}, {useModel:false})
+      .catch(() => {
+        if (disposed || workspace !== state.revision.split('-')[0]) return;
+        localFailures.unshift({createdAt, event:'telegram-browser · только в этой вкладке', detail});
+        if (localFailures.length > 100) localFailures.pop();
+      })
+      .finally(() => pendingReports.delete(report));
+    pendingReports.add(report);
+  }
+
   async function diagnostics(body) {
     body.innerHTML = `<div class="admin-box box">
       <div class="admin-line"><div><h2>Журнал диагностики</h2>
@@ -148,14 +163,17 @@ export function createAdmin({ api, h, ico, panel, notice, dialog }) {
     const list = $('#admin-logs');
     const load = async () => {
       list.innerHTML = '<p>Загрузка…</p>';
+      await Promise.all(pendingReports);
+      let rows = [], warning = '';
       try {
-        const rows = await api('/api/admin/logs', undefined, {useModel:false});
-        list.innerHTML = rows.length ? rows.map(row => `<div class="admin-log-row">
-          <small>${h(row.createdAt)} · ${h(row.event)}</small><p>${h(row.detail)}</p></div>`).join('')
-          : '<p class="empty">Журнал пока пуст.</p>';
+        rows = await api('/api/admin/logs', undefined, {useModel:false});
       } catch (e) {
-        list.innerHTML = `<div class="admin-error" role="alert">${h(e.message)}</div>`;
+        warning = `<div class="admin-error" role="alert">${h(e.message)}</div>`;
       }
+      rows.unshift(...localFailures);
+      list.innerHTML = warning + rows.map(row => `<div class="admin-log-row">
+        <small>${h(row.createdAt)} · ${h(row.event)}</small><p>${h(row.detail)}</p></div>`).join('')
+        || '<p class="empty">Журнал пока пуст.</p>';
     };
     $('#admin-logs-refresh').onclick = load;
     load();
@@ -473,12 +491,15 @@ export function createAdmin({ api, h, ico, panel, notice, dialog }) {
     const submit = form.querySelector('[type=submit]');
     const error = form.querySelector('[role=alert]');
     const limit = 512 * 1024 * 1024;
+    const workspace = state.revision.split('-')[0];
     picker.onchange = () => {
+      error.textContent = '';
       const files = [...picker.files];
       const bytes = files.reduce((sum, file) => sum + file.size, 0);
       submit.disabled = !files.length || bytes > limit;
       info.textContent = bytes > limit ? 'Папка больше 512 МиБ. Выберите папку меньшего размера.' :
         files.length ? `Выбрано файлов: ${files.length} · ${Math.ceil(bytes / 1024 / 1024)} МиБ` : 'Папка не выбрана.';
+      if (bytes > limit) reportFailure(workspace, 'size', info.textContent);
     };
     form.querySelector('#admin-tdata-cancel').onclick = () => dialog.close();
     form.onsubmit = event => {
@@ -489,27 +510,29 @@ export function createAdmin({ api, h, ico, panel, notice, dialog }) {
       picker.disabled = true;
       form.querySelector('#admin-tdata-cancel').disabled = true;
       progress.hidden = false;
+      progress.value = 0;
       info.textContent = 'Загружаем папку на сервер…';
       error.textContent = '';
-      const data = new FormData();
-      data.append('revision', state.revision);
-      data.append('passcode', form.elements.passcode.value);
-      for (const file of files) data.append('files', file, file.webkitRelativePath || file.name);
+      const fail = (message, reason, status = 0) => {
+        error.textContent = message;
+        submit.disabled = false;
+        picker.disabled = false;
+        form.querySelector('#admin-tdata-cancel').disabled = false;
+        progress.hidden = true;
+        info.textContent = 'Можно повторить импорт.';
+        if (reason) reportFailure(workspace, reason, message, status);
+      };
       const request = new XMLHttpRequest();
-      request.open('POST', '/api/admin/telegram');
-      request.responseType = 'json';
       request.upload.onprogress = event => {
         if (event.lengthComputable) progress.value = event.loaded / event.total * 100;
       };
       request.onload = () => {
         const result = request.response || {};
         if (request.status < 200 || request.status >= 300 || !result.accounts) {
-          error.textContent = result.error || 'Не удалось импортировать папку tdata.';
-          submit.disabled = false;
-          picker.disabled = false;
-          form.querySelector('#admin-tdata-cancel').disabled = false;
-          progress.hidden = true;
-          info.textContent = 'Проверьте папку и пароль и повторите импорт.';
+          const recorded = request.getResponseHeader('X-Muse-Diagnostic') === 'recorded';
+          const message = `HTTP ${request.status}. Не удалось импортировать папку tdata.`;
+          if (recorded) fail(result.error || message);
+          else fail(message, 'response', request.status);
           return;
         }
         state = result;
@@ -517,14 +540,20 @@ export function createAdmin({ api, h, ico, panel, notice, dialog }) {
         notice('Telegram аккаунт подключён на сервере');
         render();
       };
-      request.onerror = () => {
-        error.textContent = 'Сервер не ответил на загрузку папки.';
-        submit.disabled = false;
-        picker.disabled = false;
-        form.querySelector('#admin-tdata-cancel').disabled = false;
-        progress.hidden = true;
-      };
-      request.send(data);
+      request.onerror = () => fail('Сервер не ответил на загрузку папки.', 'network');
+      request.onabort = () => fail('Загрузка прервана в браузере.', 'abort');
+      request.ontimeout = () => fail('Истекло время ожидания ответа на загрузку.', 'timeout');
+      try {
+        const data = new FormData();
+        data.append('revision', state.revision);
+        data.append('passcode', form.elements.passcode.value);
+        for (const file of files) data.append('files', file, file.webkitRelativePath || file.name);
+        request.open('POST', '/api/admin/telegram');
+        request.responseType = 'json';
+        request.send(data);
+      } catch {
+        fail('Браузер не смог отправить папку.', 'send');
+      }
     };
     picker.focus();
   }

@@ -168,6 +168,21 @@ class StoreTests(unittest.TestCase):
         with self.assertRaises(Problem):
             server.telegram_path("%2Fetc%2Fpasswd")
 
+    def test_browser_diagnostics_accept_only_known_codes_for_current_workspace(self):
+        store = admin.Store(self.root / "admin.sqlite")
+        revision = admin.run(store, {"action": "state"})["revision"]
+        report = {"workspace": revision.split("-")[0], "reason": "response", "status": 413}
+        for change in (
+            {"reason": "private-value"}, {"status": "private-value"}, {"detail": "private-value"},
+            {"workspace": "another-account"}, {"reason": "size"}, {"status": 600},
+        ):
+            with self.subTest(change=change), self.assertRaises(Problem):
+                server.report_telegram_failure(store, dict(report, **change))
+        self.assertEqual(store.diagnostics(), [])
+        server.report_telegram_failure(store, report)
+        self.assertIn("HTTP 413", store.diagnostics()[0]["detail"])
+        self.assertEqual(admin.run(store, {"action": "state"})["revision"], revision)
+
     def test_import_diagnostics_are_bounded_and_sanitized(self):
         store = admin.Store(self.root / "admin.sqlite")
         store.diagnostic("telegram-import", server.diagnostic_error(ValueError("password=secret /srv/tdata")))

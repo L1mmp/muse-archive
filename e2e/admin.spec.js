@@ -27,6 +27,65 @@ test('Telegram connection stays in Archive and uploads tdata through the site', 
   await expect(page.getByText('Технический',{exact:true})).toBeVisible();
 });
 
+test('Diagnostics show upload failures even when the import request never reaches Archive', async ({page}) => {
+  await link(page,'Muse Admin').click();
+  await button(page,'Подключить Telegram аккаунт').first().click();
+  await page.locator('#admin-tdata').setInputFiles(fileURLToPath(new URL('./fixtures', import.meta.url)));
+  await page.locator('[name=passcode]').fill('private-test-value');
+  await page.route('**/api/admin/telegram', route => route.fulfill({
+    status:413, contentType:'text/html', body:'private-proxy-response'
+  }), {times:1});
+  await button(page,'Импортировать tdata').click();
+  await expect(page.locator('#admin-telegram-form [role=alert]')).not.toBeEmpty();
+  await page.route('**/api/admin/telegram', route => route.abort());
+  await button(page,'Импортировать tdata').click();
+  await expect(page.locator('#admin-telegram-form [role=alert]')).toContainText('Сервер не ответил');
+  await button(page,'Отмена').click();
+  await link(page,'Диагностика').click();
+  const logs = page.locator('#admin-logs');
+  await expect(logs).toContainText('HTTP 413');
+  await expect(logs).toContainText('Сервер не ответил');
+  await page.reload();
+  await expect(logs.locator('.admin-log-row')).toHaveCount(2);
+  await expect(logs).not.toContainText(/private-|clip\.mp4/);
+});
+
+test('Diagnostics keep the size error in the tab when reporting fails', async ({page}) => {
+  await link(page,'Muse Admin').click();
+  await button(page,'Подключить Telegram аккаунт').first().click();
+  await page.route('**/api/admin/logs', route => route.abort());
+  await page.locator('#admin-tdata').evaluate(input => {
+    Object.defineProperty(input, 'files', {value:[{size:512 * 1024 * 1024 + 1}]});
+    input.dispatchEvent(new Event('change'));
+  });
+  await expect(button(page,'Импортировать tdata')).toBeDisabled();
+  await button(page,'Отмена').click();
+  await link(page,'Диагностика').click();
+  const logs = page.locator('#admin-logs');
+  await expect(logs).toContainText('только в этой вкладке');
+  await expect(logs).toContainText('Папка больше 512 МиБ');
+  await page.unroute('**/api/admin/logs');
+  await button(page,'Обновить').click();
+  await expect(logs.locator('.admin-log-row')).toHaveCount(1);
+});
+
+test('Diagnostics show server validation and early rejections for the current user', async ({page}) => {
+  const statuses = await page.evaluate(async () => {
+    const url = '/api/admin/telegram';
+    const form = new FormData();
+    form.append('revision','test');
+    const responses = [await fetch(url, {method:'POST', body:form}),
+      await fetch(url, {method:'POST', body:'invalid'})];
+    return responses.map(response => [response.status, response.headers.get('X-Muse-Diagnostic')]);
+  });
+  expect(statuses).toEqual([[422,'recorded'],[415,'recorded']]);
+  await link(page,'Muse Admin').click();
+  await link(page,'Диагностика').click();
+  const logs = page.locator('#admin-logs');
+  await expect(logs).toContainText('HTTP 422');
+  await expect(logs).toContainText('HTTP 415');
+});
+
 test('Archive admin sections and account creation stay in Muse Archive', async ({page}) => {
   await link(page,'Muse Admin').click();
   const nav = page.getByRole('navigation',{name:'Muse Admin'});

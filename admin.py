@@ -204,8 +204,10 @@ class Store:
                 raise Problem(404, "Фото не найдено")
             return "image/" + row["kind"], row["photo"]
 
-    def diagnostic(self, event, detail):
+    def diagnostic(self, event, detail, *, workspace=None):
         with self.transaction() as db:
+            if workspace is not None and workspace != db.execute("SELECT workspace FROM settings").fetchone()[0]:
+                raise Problem(409, "Аккаунт изменился. Обновите страницу.")
             db.execute(
                 "INSERT INTO diagnostics(created_at,event,detail) VALUES(?,?,?)",
                 (datetime.now(timezone.utc).isoformat(), str(event)[:80], str(detail)[:800]),
