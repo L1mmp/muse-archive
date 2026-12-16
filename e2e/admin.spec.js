@@ -7,15 +7,19 @@ const button = (page, name) => page.getByRole('button', {name,exact:true});
 const pixel = { name:'sample.png', mimeType:'image/png', buffer:Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=', 'base64') };
 
-test('Telegram import is reachable from Add account and Dialogs', async ({page}) => {
+test('Archive admin sections and account creation stay in Muse Archive', async ({page}) => {
   await link(page,'Muse Admin').click();
+  const nav = page.getByRole('navigation',{name:'Muse Admin'});
+  await expect(nav.getByRole('link')).toHaveText([
+    'Аккаунты', 'Каналы и ИИ', 'Расписание', 'Медиа', 'Диалоги', 'Комментарии'
+  ]);
   await button(page,'Добавить аккаунт').click();
-  const connect = page.getByRole('link', {name:'Подключить Telegram на Windows'});
-  await expect(connect).toHaveAttribute('href','http://127.0.0.1:8765/#connect');
-  await expect(connect).toHaveAttribute('target','_blank');
+  await expect(button(page,'Создать профиль')).toBeVisible();
+  await expect(page.getByRole('dialog').getByRole('link')).toHaveCount(0);
   await page.keyboard.press('Escape');
-  await page.getByRole('navigation',{name:'Muse Admin'}).getByRole('link',{name:'Диалоги',exact:true}).click();
-  await expect(connect).toHaveAttribute('href','http://127.0.0.1:8765/#connect');
+  await nav.getByRole('link',{name:'Диалоги',exact:true}).click();
+  await expect(page).toHaveURL('/#admin/dialogs');
+  await expect(page.getByRole('heading',{name:'Telegram не подключён'})).toBeVisible();
 });
 
 async function create(page, first) {
