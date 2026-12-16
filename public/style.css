@@ -444,3 +444,99 @@ main:has(.signin) { min-height: 100dvh; display: grid; place-items: center; padd
 form .network-row label:not(.check) { margin:12px 0 0; min-width:0 }
 .network-row small { color:var(--iris); overflow-wrap:anywhere; margin-top:4px }
 .network-row small a { color:var(--cyan) }
+
+/* Instagram guideline */
+.gl-layout { display:grid; grid-template-columns: minmax(255px, .39fr) minmax(0,1fr); align-items:start; gap:clamp(18px,3vw,44px) }
+.gl-sidebar { position:sticky; top:136px; max-height:calc(100dvh - 154px); overflow:auto; padding:22px; background:var(--surface); border:1px solid var(--line); border-radius:17px; overflow-wrap:anywhere }
+.gl-sidebar h2 { font-size:23px; margin:9px 0 }
+.gl-overline,.gl-number,.gl-sidebar nav span { color:var(--iris); font:600 12px var(--mono) }
+.gl-sidebar p,.gl-stats span { color:var(--secondary-text); font-size:13px; margin-bottom:15px }
+.gl-sidebar>button { width:100% }
+.gl-stats { display:flex; align-items:center; gap:14px; margin-top:16px }
+.gl-stats strong { font:italic 42px/1 var(--serif); color:var(--mint) }
+.gl-stats span { margin:0 }
+.gl-sidebar progress { display:block; width:100%; height:7px; border:0; border-radius:6px; overflow:hidden; background:var(--line); margin:14px 0 }
+.gl-sidebar progress::-webkit-progress-bar { background:var(--line) }
+.gl-sidebar progress::-webkit-progress-value { background:var(--mint) }
+.gl-sidebar progress::-moz-progress-bar { background:var(--mint) }
+.gl-sidebar nav { border-top:1px solid var(--line); padding-top:10px; margin-top:20px }
+#guideline :is(.gl-sidebar nav button,.gl-heading,.gl-add,.gl-link,.gl-skip,.gl-text button) { border:0; background:none; text-align:left; overflow-wrap:anywhere }
+.gl-sidebar nav button { display:grid; grid-template-columns:20px 1fr auto; gap:7px; width:100%; align-items:baseline; font-size:13px; padding:9px 0 }
+.gl-layout small { font:12px var(--mono); white-space:nowrap; color:var(--muted) }
+.gl-bar,.gl-row,.gl-heading,.gl-actions,.gl-step,.gl-add,.gl-text label,.gl-bar label { display:flex; align-items:center; gap:9px }
+.gl-bar { min-height:33px; justify-content:space-between; margin-bottom:10px; font-size:13px }
+.gl-bar label,.gl-text label { cursor:pointer }
+.gl-link,.gl-skip,.gl-add { font-size:12px; color:var(--secondary-text); padding:7px 0 }
+.gl-layout :is(.gl-link,.gl-skip,.gl-add,.gl-heading,.gl-text button,.gl-sidebar nav button):hover:not(:disabled),.gl-actions [data-cmd=delete]:hover { color:var(--iris) }
+.gl-section,.gl-group,.gl-step { scroll-margin-block:138px 24px; overflow-wrap:anywhere }
+.gl-section { border:1px solid var(--line); background:var(--surface); margin-bottom:12px; border-radius:15px; padding:0 20px }
+.gl-heading { flex:1; min-width:0; gap:13px; padding:18px 0; font-size:17px; letter-spacing:-.025em; font-weight:600 }
+.gl-heading small { margin-left:auto; letter-spacing:normal }
+.gl-heading[aria-expanded=true] svg,.gl-actions [data-cmd=down] svg { transform:rotate(90deg) }
+.gl-actions [data-cmd=up] svg { transform:rotate(-90deg) }
+.gl-number { padding:7px; background:color-mix(in srgb,var(--iris) 9%,transparent); border-radius:8px }
+.gl-section>.gl-children { border-top:1px solid var(--line); padding:4px 0 16px }
+.gl-group { margin:0 0 0 13px; border-left:1px solid var(--line); padding-left:24px; position:relative }
+.gl-group::before { content:""; position:absolute; left:-1px; top:26px; width:16px; height:1px; background:var(--line) }
+.gl-group .gl-heading { font-size:15px; padding:15px 0 11px; color:var(--cyan) }
+.gl-step { padding:11px 0; font-size:14px; justify-content:space-between }
+.gl-step+.gl-step { border-top:1px solid color-mix(in srgb,var(--line) 65%,transparent) }
+.gl-text { flex:1; min-width:0 }
+.gl-text label { align-items:flex-start; gap:12px }
+.gl-text input,.gl-bar input { accent-color:var(--mint); width:18px; height:18px; flex:none; margin:2px 0 0; cursor:pointer }
+.gl-text label+.gl-note { margin-left:30px }
+.gl-text button { padding:0; opacity:1 }
+.gl-step.done label { color:var(--mint) }
+.gl-step.skip label { color:var(--muted); text-decoration:line-through }
+.gl-step.skip .gl-skip,.gl-add { color:var(--cyan) }
+.gl-note { margin-top:5px; font-size:13px; line-height:1.55; color:var(--muted) }
+.gl-section>.gl-children>.gl-note { padding:12px 14px; background:var(--bg); border-radius:10px }
+.gl-note a,.spec-md a { color:var(--cyan); text-decoration:underline; text-underline-offset:3px }
+.gl-actions { gap:3px }
+.gl-actions button { padding:6px; border-color:transparent; color:var(--secondary-text) }
+.gl-actions button:disabled { opacity:.28 }
+@media(max-width:850px) {
+  .gl-layout { grid-template-columns:minmax(0,1fr); gap:14px }
+  .gl-sidebar { position:static; padding:16px; max-height:none }
+  .gl-sidebar nav { display:none }
+}
+@media(max-width:620px) {
+  #guideline .pagehead { flex-wrap:wrap }
+  .gl-section { padding:0 12px }
+  .gl-group { margin-left:6px; padding-left:13px }
+  .gl-group::before { width:8px }
+  .gl-row,.gl-step { flex-wrap:wrap; gap:3px }
+  .gl-heading { font-size:15px; gap:7px; flex-basis:100% }
+  .gl-text { flex-basis:100% }
+  .gl-skip,.gl-actions { margin-left:auto }
+  .gl-actions .iconbtn { padding:9px }
+  .gl-step { padding-bottom:5px }
+}
+
+/* Model specification and preview */
+.spec-tools { display:flex; align-items:center; justify-content:space-between; gap:10px; font-size:12px; color:var(--muted) }
+#form label[hidden] { display:none }
+.spec-md { max-width:80ch; margin:26px 0 6px; line-height:1.75; overflow-wrap:anywhere; color:var(--secondary-text) }
+.spec-md:empty { display:none }
+.spec-preview { background:var(--bg); border:1px solid var(--line); border-radius:12px; padding:17px; font-size:14px; max-height:48vh; overflow:auto; margin:12px 0 }
+.spec-md :is(h1,h2,h3,h4,h5,h6) { margin:1.6em 0 .45em; font-weight:600; color:var(--text); letter-spacing:-.03em; line-height:1.25 }
+.spec-md h1 { font-size:1.85em }
+.spec-md h2 { font-size:1.45em; padding-bottom:.4em; border-bottom:1px solid var(--line) }
+.spec-md h3 { font-size:1.16em }
+.spec-md :is(p,ol,ul,blockquote,pre,.spec-table) { margin:.85em 0 }
+.spec-md :is(ul,ol) { padding-left:1.55em }
+.spec-md li::marker { color:var(--iris) }
+.spec-md li :is(ul,ol) { margin:.25em 0 }
+.spec-md strong { color:var(--text) }
+.spec-md blockquote { margin-inline:0; padding:10px 18px; background:color-mix(in srgb,var(--cyan) 7%,transparent); border-left:3px solid var(--cyan); border-radius:0 9px 9px 0 }
+.spec-md hr { border:0; border-top:1px solid var(--line); margin:2em 0 }
+.spec-md code { font: .9em/1.6 var(--mono); background:var(--bg); padding:.15em .38em; border-radius:6px }
+.spec-md pre,.spec-table { overflow:auto; border:1px solid var(--line); border-radius:11px }
+.spec-md pre { background:var(--bg); padding:16px }
+.spec-md pre code { padding:0 }
+.spec-md table { border-collapse:collapse; text-align:left; width:100%; font-size:.94em }
+.spec-md th,.spec-md td { padding:.65em 1em; min-width:8em }
+.spec-md th { color:var(--text); background:var(--bg) }
+.spec-md td { border-top:1px solid var(--line) }
+.spec-md>:first-child,.spec-md blockquote>:first-child { margin-top:0 }
+.spec-md>:last-child,.spec-md blockquote>:last-child { margin-bottom:0 }
