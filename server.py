@@ -393,6 +393,10 @@ class Muse:
         meta = re.fullmatch("/api/metadata/(info|preview|apply|restore)", route)
         item = route == "/api/items" or route.startswith("/api/items/")
         if telegram:
+            try:
+                self.store(login).diagnostic("telegram-upload", "HTTP-запрос импорта получен")
+            except Exception:
+                logging.getLogger(__name__).warning("Could not write Telegram request diagnostic", exc_info=True)
             require(req.content_type == "multipart/form-data", "Выберите папку tdata.", 415)
         elif video:
             require(req.content_type == "video/mp4", "Выберите файл MP4.", 415)
