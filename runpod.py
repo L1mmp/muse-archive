@@ -14,7 +14,18 @@ from common import ROOT, Problem, require, timestamp, uid
 
 IMAGE = "jkhlk/comfyui-ready@sha256:0a90793be6dd28c730e97d1a6c2bd77f2a331ddf64a84c24a7c78b900cf6d456"
 WORKFLOWS = {"animator_v21": 48, "animator_v25": 48, "ofm_nsfw": 24}
-CUDA = "12.8"
+TEMPLATES = {
+    "ready": (IMAGE, "12.8"),
+    "comfy": ("runpod/comfyui:4.1.1-comfyuiv0.46.0-cuda13.2", "13.2"),
+}
+STOCK = ("HIGH", "MEDIUM", "LOW")
+
+
+def configuration(data):
+    template, count = data.get("template", "ready"), data.get("count", 1)
+    require(isinstance(template, str) and template in TEMPLATES, "Неизвестный шаблон.")
+    require(type(count) is int and 1 <= count <= 1024, "Проверьте количество GPU.")
+    return template, count
 
 
 def provider_session(timeout):
@@ -47,8 +58,10 @@ def access_error(response, path, write):
         scope, subject = "pods:write", "управление подом"
     elif path == "billing/balance":
         scope, subject = "billing:read", "чтение баланса"
-    elif path == "catalog/gpus":
-        scope, subject = "catalog:read", "каталог GPU"
+    elif path.startswith("catalog/"):
+        scope, subject = "catalog:read", "каталог оборудования"
+    elif path == "network-volumes":
+        scope, subject = "volumes:read", "просмотр сетевых дисков"
     else:
         scope, subject = "pods:read", "просмотр подов"
     return Problem(403, f"Runpod запретил {subject} (HTTP 403). Проверьте право {scope} у ключа и доступ к команде.")
@@ -120,11 +133,13 @@ def pod_info(pod):
     require(isinstance(ident, str) and re.fullmatch("[a-zA-Z0-9-]+", ident), "Нет ID пода.", 502)
     gpu = pod.get("gpu") or {}
     flow = (pod.get("env") or {}).get("WORKFLOW_ID", "")
+    volumes = (pod.get("mounts") or {}).get("network") or []
     return {
         "id": ident, "name": pod.get("name") or ident, "status": pod.get("status"),
         "workflow": flow if flow in WORKFLOWS else None,
         "rate": amount(pod.get("cost")), "gpu": gpu.get("id"), "count": gpu.get("count"),
         "region": pod.get("dataCenterId"), "cloud": pod.get("cloud"), "cuda": pod.get("cudaVersion"),
+        "volume": ", ".join(v["volumeId"] for v in volumes),
         "disk": pod.get("disk"), "image": pod.get("image", "").split("@")[0],
         "startedAt": pod.get("startedAt"), "stopAt": pod.get("stopAt"),
         "uptime": amount((pod.get("runtime") or {}).get("uptime")),
@@ -223,18 +238,47 @@ class Client:
             cursors.add(cursor)
             params["cursor"] = cursor
 
-    async def catalog(self):
-        rows = await self.rows("catalog/gpus", "gpus", include="AVAILABILITY", product="POD",
-                               cloud="SECURE", minCudaVersion=CUDA, count=1)
+    async def catalog(self, template, count):
+        page = await self.call("catalog/gpus", params={
+            "include": "AVAILABILITY", "product": "POD", "cloud": "SECURE",
+            "minCudaVersion": TEMPLATES[template][1], "count": count})
+        require(isinstance(page.get("gpus"), list), "Некорректный каталог GPU.", 502)
         result = []
-        for row in rows:
+        for row in page["gpus"]:
             rate = amount((row.get("price") or {}).get("secure"))
-            if (row.get("manufacturer") == "NVIDIA" and row.get("secure") and rate and rate > 0
-                    and (row.get("memory") or 0) > 0 and row.get("availability") in ("LOW", "MEDIUM", "HIGH")):
-                result.append({"id": row["id"], "gpu": row["name"], "memory": row["memory"], "rate": rate})
+            if not row.get("secure") or not rate or rate <= 0 or not row.get("memory"):
+                continue
+            result.append({
+                "id": row["id"], "gpu": row["name"], "memory": row["memory"], "rate": rate,
+                "manufacturer": row.get("manufacturer"), "stock": row.get("availability") or "NONE",
+                "max": (row.get("maxCount") or {}).get("secure") or 1,
+                "ram": row.get("minRam"), "vcpu": row.get("minVcpuCount"),
+                "cuda": [v["version"] for v in row.get("cudaVersions") or [] if v.get("available")],
+                "centers": [{"id": dc["id"], "name": dc["name"], "stock": dc["availability"]}
+                            for dc in row.get("dataCenters") or [] if dc.get("availability") in STOCK],
+            })
         return sorted(result, key=lambda g: g["rate"])
 
-    async def snapshot(self, catalog):
+    async def locations(self):
+        page = await self.call("catalog/datacenters")
+        require(isinstance(page.get("dataCenters"), list), "Нет данных о площадках.", 502)
+        return [{"id": dc["id"], "region": dc.get("region"), "gdpr": "GDPR" in (dc.get("compliance") or []),
+                 "network": bool(dc.get("networkVolumeTypes")),
+                 "diskPrice": amount((dc.get("podDiskPrice") or {}).get("containerDiskPerGbMonth"))}
+                for dc in page["dataCenters"]]
+
+    async def volumes(self):
+        return [{k: row[k] for k in ("id", "name", "size", "dataCenter")}
+                for row in await self.rows("network-volumes", "networkVolumes")]
+
+    async def cpus(self):
+        page = await self.call("catalog/cpus", params={"include": "AVAILABILITY", "product": "POD"})
+        require(isinstance(page.get("cpus"), list), "Нет данных о CPU.", 502)
+        return [{"name": c["name"], "group": c["group"], "min": c["vcpu"]["min"], "max": c["vcpu"]["max"],
+                 "ram": c["ramGbPerVcpu"], "rate": c["price"]["securePerVcpu"], "stock": c.get("availability")}
+                for c in page["cpus"]]
+
+    async def snapshot(self, catalog, template="ready", count=1):
         pods = await self.rows("pods", "pods")
         result = {"connection": self.id, "pods": [pod_info(p) for p in pods if p["status"] != "TERMINATED"]}
         for pod in result["pods"]:
@@ -245,10 +289,15 @@ class Client:
         except Problem as error:
             result["billingError"] = str(error)
         if catalog:
-            try:
-                result["gpus"] = await self.catalog()
-            except Problem as error:
-                result.update(gpus=[], catalogError=str(error))
+            async def include(key, request):
+                try:
+                    result[key] = await request
+                except Problem as error:
+                    result[key] = []
+                    result[key + "Error"] = str(error)
+
+            await asyncio.gather(include("gpus", self.catalog(template, count)),
+                                 include("locations", self.locations()), include("volumes", self.volumes()))
         return result
 
     async def create(self, data, check, custom):
@@ -261,17 +310,41 @@ class Client:
         if self.last_create and self.last_create[0] == nonce:
             payload = self.last_create[1]
         else:
-            gpu = next((g for g in await self.catalog() if g["id"] == data.get("gpu")), None)
-            require(gpu and gpu["memory"] >= memory and gpu["rate"] == amount(data.get("rate")),
+            template, count = configuration(data)
+            image, cuda = TEMPLATES[template]
+            name = data.get("name", "muse-" + (flow[:8] if custom else flow))
+            disk, center, volume = data.get("disk", 150), data.get("center"), data.get("volume")
+            require(isinstance(name, str) and 1 <= len(name.strip()) <= 100 and name.isprintable(),
+                    "Введите имя пода длиной до 100 символов.")
+            require(type(disk) is int and disk >= 1, "Проверьте размер диска.")
+            gpu = next((g for g in await self.catalog(template, count) if g["id"] == data.get("gpu")), None)
+            require(gpu and gpu["manufacturer"] == "NVIDIA" and gpu["stock"] in STOCK and count <= gpu["max"]
+                    and gpu["memory"] >= memory and gpu["rate"] == amount(data.get("rate")),
                     "Тариф или доступность GPU изменились. Обновите список и подтвердите заново.", 409)
-            payload = {"name": "muse-" + (flow[:8] if custom else flow), "image": IMAGE, "cloud": "SECURE", "disk": 200,
-                       "gpu": {"id": gpu["id"], "count": 1, "minCudaVersion": CUDA},
-                       "ports": ["8188/http"], "env": {"WORKFLOW_ID": profile} if profile else {}}
+            payload = {"name": name.strip(), "image": image, "cloud": "SECURE", "disk": disk,
+                       "gpu": {"id": gpu["id"], "count": count, "minCudaVersion": cuda},
+                       "ports": ["8188/http"], "env": {"WORKFLOW_ID": profile} if profile and template == "ready" else {}}
+            if center is not None:
+                require(any(dc["id"] == center for dc in gpu["centers"]),
+                        "В этом дата-центре нет выбранной конфигурации. Обновите список.", 409)
+                payload["dataCenterIds"] = [center]
+            if "diskPrice" in data:
+                locations = await self.locations()
+                price = next((dc["diskPrice"] for dc in locations if not center or dc["id"] == center), None)
+                require(price is not None and price == amount(data["diskPrice"]),
+                        "Тариф диска изменился. Обновите список и подтвердите заново.", 409)
+            if volume is not None:
+                require(center and any(v["id"] == volume and v["dataCenter"] == center for v in await self.volumes()),
+                        "Сетевой диск недоступен в этом дата-центре.", 409)
+                payload["mounts"] = {"network": [{"volumeId": volume, "path": "/workspace"}]}
             if minutes:
                 payload["stopAt"] = timestamp(time.time() + minutes * 60)
             self.last_create = (nonce, payload)
         check()
         pod = pod_info(await self.call("pods", payload, request_id=nonce))
+        if not custom and payload["image"] != IMAGE:
+            self.transfers[pod["id"]] = {"workflow": flow}
+            pod["workflow"] = flow
         if custom:
             ident = pod["id"]
             if ident not in self.transfers:
@@ -308,7 +381,9 @@ class Client:
     async def write_graph(self, ident, encoded):
         filename = "Muse-" + uid()[:8] + ".json"
         await self.execute(ident, [
-            "import sys,base64,zlib,pathlib; p=pathlib.Path('/workspace/ComfyUI/user/default/workflows'); "
+            "import sys,base64,zlib,pathlib; root=pathlib.Path('/workspace/runpod-slim/ComfyUI'); "
+            "p=(root if root.is_dir() else pathlib.Path('/workspace/ComfyUI'))/'user/default/workflows'; "
+            "assert p.parents[2].is_dir(); "
             "p.mkdir(exist_ok=True,parents=True); "
             "p.joinpath(sys.argv[1]).open('xb').write(zlib.decompress(base64.b64decode(''.join(sys.argv[2:]))))",
             filename, *[encoded[i:i+4000] for i in range(0, len(encoded), 4000)]])
@@ -401,7 +476,8 @@ class Runpod:
             return {"connection": None, "hub": self.hub}
         if action == "state":
             try:
-                state = await client.snapshot(data.get("catalog") is True or data.get("connection") != client.id)
+                state = await client.snapshot(data.get("catalog") is True or data.get("connection") != client.id,
+                                              *configuration(data))
             except Problem as error:
                 return {"connection": client.id, "hub": self.hub, "error": str(error)}
             check()
@@ -411,6 +487,12 @@ class Runpod:
         def current():
             check()
             require(self.client is client, "Подключение изменилось.", 409)
+
+        if action in ("catalog", "cpus"):
+            result = ({"cpus": await client.cpus()} if action == "cpus" else
+                      {"gpus": await client.catalog(*configuration(data))})
+            current()
+            return result
 
         async with client.lock:
             current()

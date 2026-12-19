@@ -19,7 +19,7 @@ const open = async page => {
 test('Demo uses local timers, GPU minimums and separate sessions', async ({page}) => {
   await open(page);
   await expect(page.locator('#pod-config')).toContainText('animator_v21_OFM.json');
-  await expect(page.locator('#pod-gpu [data-gpu]')).toHaveCount(2);
+  await expect(page.locator('#pod-gpu [data-gpu]')).toHaveCount(18);
   await expect(page.locator('[data-minutes="0"]')).toHaveAttribute('aria-pressed','true');
   await expect(page.locator('#admin-content select')).toHaveCount(0);
   await page.getByRole('button',{name:/Animator V2.5/}).click();
@@ -28,17 +28,52 @@ test('Demo uses local timers, GPU minimums and separate sessions', async ({page}
   await page.getByRole('button',{name:/OFM NSFW/}).click();
   await page.getByRole('button',{name:/RTX 4090/}).click();
   await page.getByRole('button',{name:'2 ч',exact:true}).click();
-  await expect(page.locator('.pod-cost strong')).toHaveText('$1.18');
+  await expect(page.locator('.pod-cost strong')).toHaveText('$1.82');
   await page.locator('#pod-launch').click();
-  await expect(page.locator('#pod-rate')).toHaveText('$1.68/ч');
+  await expect(page.locator('#pod-rate')).toHaveText('$3.62/ч');
   await expect(page.locator('[data-clock]').first()).not.toHaveText('00:00:00');
   await expect(page.locator('[data-remaining]')).toHaveCount(1);
   await page.setViewportSize({width:375,height:812});
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(375);
   await page.locator('[data-stop]').first().click();
   await page.getByRole('button',{name:'Выключить под'}).click();
-  await expect(page.locator('#pod-rate')).toHaveText('$1.09/ч');
+  await expect(page.locator('#pod-rate')).toHaveText('$2.71/ч');
   await expect(page.locator('[data-clock]')).toHaveCount(1);
+});
+
+test('Template, stock, VRAM and storage choices are reflected in the quote',async ({page})=>{
+  await open(page);
+  await page.locator('[data-template="comfy"]').click();
+  await expect(page.locator('#pod-image')).toContainText('runpod/comfyui:4.1.1-comfyuiv0.46.0-cuda13.2');
+  await expect(page.locator('#pod-spec')).toContainText('$0.021/ч');
+  await expect(page.locator('.pod-cost strong')).toHaveText('$2.71');
+  await page.locator('#gpu-all').click();
+  await expect(page.locator('[data-gpu]')).toHaveCount(33);
+  await expect(page.locator('[data-gpu="mi300x"]')).toBeDisabled();
+  await expect(page.locator('[data-gpu="4090"]')).toBeDisabled();
+  await page.locator('#cpu-tab').click();
+  await expect(page.locator('#pod-launch')).toBeDisabled();
+  await page.locator('#gpu-tab').click();
+  await page.locator('#gpu-more').click();
+  await expect(page.locator('#pod-spec')).toContainText('2 × RTX PRO 6000');
+  await expect(page.locator('.pod-cost strong')).toHaveText('$5.40');
+  await page.locator('#pod-disk').fill('0');
+  await expect(page.locator('#pod-launch')).toBeDisabled();
+  await page.locator('#pod-disk').fill('300');
+  await expect(page.locator('.pod-cost strong')).toHaveText('$5.42');
+  const nl=page.locator('[data-center="EU-NL-1"]');
+  await expect(nl).toContainText('GDPR · Network Volume');
+  await page.locator('[data-volume="sample-volume"]').click();
+  await expect(nl).toHaveAttribute('aria-pressed','true');
+  await expect(page.locator('#pod-spec')).toContainText('350 ГБ');
+  await page.locator('[data-center="EUR-IS-2"]').click();
+  await expect(page.locator('[data-volume=""]')).toHaveAttribute('aria-pressed','true');
+  await page.locator('#pod-name').fill(' ');
+  await expect(page.locator('#pod-launch')).toBeDisabled();
+  await page.locator('#pod-name').fill('studio');
+  await page.locator('#pod-launch').click();
+  await expect(page.locator('.pod-session')).toContainText('studio');
+  await expect(page.locator('.pod-session')).toContainText('EUR-IS-2');
 });
 
 test('Runpod connection can retry after a network denial and filter a large GPU catalog',async ({page})=>{
@@ -65,7 +100,7 @@ test('Runpod connection can retry after a network denial and filter a large GPU 
   await page.getByLabel('Поиск GPU').fill('GPU 7');
   await expect(page.locator('[data-gpu]:visible')).toHaveCount(1);
   await page.locator('[data-gpu="card7"]').click();
-  await expect(page.locator('.pod-cost strong')).toHaveText('$8.00');
+  await expect(page.locator('.pod-cost strong')).toHaveText('$8.02');
 });
 
 test('Mock API supports connected sessions, balance, ComfyUI, LoRA and stop', async ({page})=>{
@@ -75,9 +110,10 @@ test('Mock API supports connected sessions, balance, ComfyUI, LoRA and stop', as
   await page.route('**/api/admin/runpod', route=>{
     const data = route.request().postDataJSON();
     calls.push(data);
+    const gpus=[{id:'L40S',gpu:'L40S',memory:48,rate:1.5,max:4,centers:[{id:'EU-NL-1',name:'NL',stock:'HIGH'}]}];
     const results = {
-      library:{flows:[]},state:{connection:null}, connect:{connection:'mock',balance:15,billing:'PREPAID',pods:[],
-        gpus:[{id:'L40S',gpu:'L40S',memory:48,rate:1.5}]},
+      catalog:{gpus},library:{flows:[]},state:{connection:null}, connect:{connection:'mock',balance:15,billing:'PREPAID',pods:[],
+        gpus,volumes:[{id:'disk',name:'Data',dataCenter:'EU-NL-1',size:50}]},
       create:pod, stop:{...pod,status:'EXITED',canStop:false},
       hubConnect:{hub:'tester'}, lora:{job:'example',filename:'model.safetensors'},progress:{status:'done'}
     };
@@ -92,11 +128,15 @@ test('Mock API supports connected sessions, balance, ComfyUI, LoRA and stop', as
     await expect(dialog).not.toBeVisible();
     await expect(page.locator('body')).not.toContainText(key);
   }
+  await page.locator('[data-template="comfy"]').click();
+  await page.locator('#gpu-more').click();
+  await page.locator('[data-volume="disk"]').click();
   await page.locator('#pod-launch').click();
+  expect(calls.filter(c=>c.action==='catalog').at(-1)).toMatchObject({template:'comfy',count:2});
   expect(calls.map(c=>c.action)).not.toContain('create');
   await dialog.getByRole('button',{name:'Создать платный под'}).click();
   await expect(page.getByRole('link',{name:'ComfyUI'})).toHaveAttribute('href','https://mockpod-8188.proxy.runpod.net/');
-  expect(calls.find(c=>c.action==='create')).toMatchObject({gpu:'L40S',rate:1.5,minutes:null,confirm:true});
+  expect(calls.find(c=>c.action==='create')).toMatchObject({gpu:'L40S',rate:1.5,minutes:null,confirm:true,template:'comfy',disk:150,count:2,center:'EU-NL-1',volume:'disk'});
   await expect(page.locator('#pod-left')).toHaveText(/^(09:59|10:00)/);
   await page.locator('[data-models]').click();
   const files = page.locator('#pod-files');

@@ -18,7 +18,9 @@ class HubRedirects(urllib.request.HTTPRedirectHandler):
 
 
 def download(url, name, job):
-    folder = Path("/workspace/ComfyUI/models/loras")
+    folder = Path("/workspace/runpod-slim/ComfyUI/models/loras")
+    if not folder.parent.is_dir():
+        folder = Path("/workspace/ComfyUI/models/loras")
     target = folder / name
     temp = folder / (".muse-" + job + ".part")
     status = Path("/tmp/muse-" + job)

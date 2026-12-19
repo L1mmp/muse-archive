@@ -36,6 +36,7 @@ PUBLIC = {
     "task-drag.js",
     "admin.js",
     "runpod.js",
+    "pod-plan.js",
     "runpod.css",
     "workflows.js",
     "admin.css",

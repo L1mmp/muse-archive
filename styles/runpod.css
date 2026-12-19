@@ -1,6 +1,7 @@
 @import "tailwindcss/theme.css" layer(theme) prefix(rp);
 @import "tailwindcss/utilities.css" prefix(rp) source(none);
 @source "../public/runpod.js";
+@source "../public/pod-plan.js";
 @source "../public/workflows.js";
 
 .rp-page {
@@ -54,12 +55,12 @@
 .flow-text span { color:var(--secondary-text); font-size:13px }
 .flow-check,.rp-radio { width:17px; height:17px; border-radius:50%; border:1px solid var(--hover) }
 .flow-check { grid-column:3; grid-row:1 }
-#admin .rp-page :is(.flow-card,.rp-gpu)[aria-pressed=true] {
+#admin .rp-page :is(.flow-card,.rp-gpu,.rp-choice)[aria-pressed=true] {
   border-color:var(--iris); box-shadow:0 0 0 1px var(--iris); background:var(--rp-highlight); color:var(--text)
 }
-:is(.flow-card,.rp-gpu)[aria-pressed=true] :is(.flow-check,.rp-radio) { background:var(--iris); border-color:var(--iris) }
-:is(.flow-card,.rp-gpu)[aria-pressed=true] :is(.flow-check,.rp-radio)::after { content:''; display:block; width:4px; height:8px; transform:rotate(45deg); border:solid var(--surface); border-width:0 2px 2px 0; margin:2px auto }
-#pod-gpu { max-height:350px; overflow:auto; scrollbar-width:thin; padding:2px; margin:-2px }
+:is(.flow-card,.rp-gpu,.rp-choice)[aria-pressed=true] :is(.flow-check,.rp-radio) { background:var(--iris); border-color:var(--iris) }
+:is(.flow-card,.rp-gpu,.rp-choice)[aria-pressed=true] :is(.flow-check,.rp-radio)::after { content:''; display:block; width:4px; height:8px; transform:rotate(45deg); border:solid var(--surface); border-width:0 2px 2px 0; margin:2px auto }
+#pod-gpu { max-height:384px; overflow:auto; scrollbar-width:thin; padding:2px; margin:-2px }
 #pod-gpu .rp-gpu[hidden],#gpu-search[hidden] { display:none }
 #pod-gpu.no-match::after { content:"Нет совпадений. Попробуйте другое название."; grid-column:1/-1; color:var(--muted) }
 .rp-permissions { display:grid; gap:9px; padding:15px; background:var(--bg); border-radius:12px; margin-bottom:12px; font-size:13px }
@@ -87,10 +88,39 @@
 .rp-profile .check { display:flex; align-items:center; gap:8px; border-radius:9px; border:1px solid var(--line); padding:9px }
 .rp-profile .check:has(:checked) { border-color:var(--iris); color:var(--rp-active); background:var(--rp-highlight) }
 #admin .rp-profile input[type=radio] { padding:0; width:15px; margin:0; accent-color:var(--iris) }
+.rp-field { display:grid; gap:7px; color:var(--secondary-text); font-size:13px; font-weight:550 }
+.rp-template { display:flex; gap:12px; align-items:start; border-radius:12px; background:var(--rp-highlight); padding:12px }
+.rp-template svg { flex:none }
+#pod-image,#pod-spec,#pod-config,.pod-cost,.rp-choice>span:nth-child(2) { display:grid; gap:5px; overflow-wrap:anywhere; min-width:0 }
+#pod-image code { color:var(--secondary-text); font:11px/1.5 var(--mono) }
+.rp-switch,.rp-stepper { display:flex; align-items:center; gap:3px; border-radius:11px; background:var(--rp-highlight); padding:3px; border:1px solid var(--line) }
+.rp-switch button,.rp-stepper button { flex:1 0 auto; white-space:nowrap; padding:8px 11px; font-size:13px; font-weight:550; border:0; color:var(--secondary-text); border-radius:8px; background:transparent }
+.rp-switch button[aria-pressed=true],.rp-stepper button:not(:disabled) { background:var(--surface); color:var(--text); box-shadow:0 1px 5px #0001 }
+#pod-template button { flex:1; white-space:normal }
+#pod-template button[aria-pressed=true] { background:var(--text); color:var(--surface) }
+.rp-stepper output { min-width:68px; text-align:center; font-weight:600; font-variant-numeric:tabular-nums }
+.rp-stepper button { font-size:18px; padding:5px 12px }
+#gpu-warning:empty {display:none}
+#pod-centers,#pod-volumes { max-height:640px; overflow:auto; padding:2px; scrollbar-width:thin }
+.rp-choice { display:grid; grid-template-columns:17px minmax(0,1fr) auto; gap:10px; align-items:center; padding:12px; text-align:left; background:var(--surface); color:var(--text); border-radius:12px; border:1px solid var(--line) }
+.rp-choice:hover { border-color:var(--iris) }
+.rp-flag { display:inline-block; width:19px; margin-right:7px; border-radius:2px; vertical-align:-1px }
+.rp-stock { color:var(--cyan); font-size:11px; line-height:1.6; font-weight:600; padding:2px 6px; border-radius:6px; background:color-mix(in srgb,currentColor 8%,transparent) }
+.rp-stock[data-stock=LOW] { color:var(--rp-active) }
+.rp-stock[data-stock=MEDIUM] { color:var(--secondary-text) }
+#pod-spec { border-radius:14px; padding:16px; background:var(--rp-highlight); gap:8px; font-variant-numeric:tabular-nums }
+#pod-spec>b:not(:first-child) { margin-top:10px }
+#pod-spec>div:not(.admin-error) { display:flex; justify-content:space-between; gap:10px; font-size:13px; align-items:baseline }
+#pod-spec>div span { color:var(--secondary-text) }
+#pod-spec>div b { text-align:right }
+#pod-spec>div:first-of-type { border-top:1px solid var(--line); padding-top:14px; margin-top:8px }
+#pod-spec>div:last-of-type { font-size:16px; margin-block:7px }
+#admin-content .rp-page button:disabled { opacity:.55; cursor:not-allowed }
+#admin-content .rp-page small { line-height:1.45 }
 @container (max-width:760px) {
   #flow-workspace { grid-template-columns:minmax(0,1fr); gap:14px }
   .rp-stack { display:contents }
-  #flow-details { grid-row:3 }
+  #flow-details { grid-row:5 }
   .rp-metrics { max-width:82% }
   .rp-orbit { right:-15%; opacity:.55 }
   .flow-cover { max-height:80px }
@@ -106,6 +136,9 @@
   #admin-content #pod-note { max-width:none }
   #flow-library>.pod-heading h2 { font-size:20px }
   #flow-library>.pod-heading button { padding:8px; font-size:12px }
+  .rp-choice { padding:10px; gap:7px }
+  .rp-stock { grid-column:2/-1; justify-self:start }
+  .rp-switch button { font-size:12px; padding:8px }
   .rp-gpu { padding:10px }
   .rp-gpu b { font-size:15px }
   .flow-card { gap:9px; padding:8px }

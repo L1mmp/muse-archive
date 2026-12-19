@@ -23,6 +23,9 @@ POD = {
 }
 GPU = {
     "id": "L40S", "name": "L40S", "manufacturer": "NVIDIA", "memory": 48,
+    "maxCount": {"secure": 4}, "minRam": 94, "minVcpuCount": 16,
+    "dataCenters": [{"id": "EU-NL-1", "name": "Netherlands", "availability": "HIGH"}],
+    "cudaVersions": [{"available": True, "version": "13.2"}, {"available": False, "version": "13.1"}],
     "secure": True, "price": {"secure": 1.09}, "availability": "HIGH",
 }
 
@@ -101,6 +104,12 @@ class RunpodTests(unittest.IsolatedAsyncioTestCase):
             return {"pods": [POD]}
         if path == "billing/balance":
             return {"balanceAmount": 11.5, "billingMode": "PREPAID"}
+        if path == "catalog/datacenters":
+            return {"dataCenters": [{"id": "EU-NL-1", "compliance": ["GDPR"], "networkVolumeTypes": ["STANDARD"],
+                                     "podDiskPrice": {"containerDiskPerGbMonth": 0.1}}]}
+        if path == "network-volumes":
+            return {"networkVolumes": [{"id": "vol", "name": "Models", "dataCenter": "EU-NL-1", "size": 50},
+                                       {"id": "other", "name": "Data", "dataCenter": "US-TX-4", "size": 50}]}
         if path == "catalog/gpus":
             return {"gpus": [GPU, dict(GPU, id="busy", availability="NONE")]}
         if path == "pods/testpod/action":
@@ -123,7 +132,11 @@ class RunpodTests(unittest.IsolatedAsyncioTestCase):
         state = await self.request("state")
         self.assertEqual(state["connection"], auth["connection"])
         self.assertEqual(state["balance"], 11.5)
-        self.assertEqual([gpu["id"] for gpu in state["gpus"]], ["L40S"])
+        self.assertEqual([gpu["id"] for gpu in state["gpus"] if gpu["stock"] != "NONE"], ["L40S"])
+        self.assertEqual(state["gpus"][0]["cuda"], ["13.2"])
+        self.assertTrue(state["locations"][0]["gdpr"])
+        self.assertTrue(state["locations"][0]["network"])
+        self.assertEqual(state["volumes"][0]["size"], 50)
         self.assertEqual(state["pods"][0]["workflow"], "animator_v21")
         self.assertNotIn("test-secret", json.dumps(state))
         self.assertNotIn("fake-runpod-key", json.dumps(state))
@@ -157,6 +170,28 @@ class RunpodTests(unittest.IsolatedAsyncioTestCase):
         previous = self.requests[-1]
         await self.request("create", **limited)
         self.assertEqual(self.requests[-1], previous)
+
+    async def test_region_volume_and_template_are_checked_before_paid_launch(self):
+        auth = await self.connect()
+        args = dict(auth, name="studio", workflow="animator_v21", gpu="L40S", rate=1.09,
+                    template="comfy", count=2, disk=150, diskPrice=0.1, center="EU-NL-1", volume="vol", requestId=uid())
+        for invalid in [dict(volume="other"), dict(center="US-TX-4"), dict(center=None), dict(disk=-1), dict(diskPrice=0.01),
+                        dict(count=5), dict(count=True), dict(template="custom"), dict(name="  ")]:
+            with self.assertRaises(Problem):
+                await self.request("create", **(args | invalid))
+        self.assertFalse(any(path == "pods" and body for path, body, *_ in self.requests))
+        await self.request("create", **args)
+        payload = self.requests[-1][1]
+        params = next(r[2] for r in reversed(self.requests) if r[0] == "catalog/gpus")
+        self.assertEqual(params["minCudaVersion"], "13.2")
+        self.assertEqual(params["count"], 2)
+        self.assertEqual(payload["gpu"], {"id": "L40S", "minCudaVersion": "13.2", "count": 2})
+        self.assertEqual(payload["dataCenterIds"], ["EU-NL-1"])
+        self.assertEqual(payload["mounts"], {"network": [{"volumeId": "vol", "path": "/workspace"}]})
+        self.assertEqual(payload["name"], "studio")
+        self.assertEqual(payload["disk"], 150)
+        self.assertEqual(payload["env"], {})
+        self.assertEqual(payload["image"], "runpod/comfyui:4.1.1-comfyuiv0.46.0-cuda13.2")
 
     async def test_shared_custom_flow_transferred_after_launch(self):
         graph = {"nodes": [{"id": 1, "type": "LoadImage"}]}
