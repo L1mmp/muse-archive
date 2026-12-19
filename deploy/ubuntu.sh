@@ -217,6 +217,15 @@ bash -n "$stage/update-worker"
 install -d -m 0755 "$app" "$app/bin" "$app/public"
 targets=()
 staged=()
+# Keep the server key outside both the application and the SQLite backup directory.
+connection_key=/etc/muse-archive-connections.key
+if [[ ! -e $connection_key && ! -L $connection_key ]]; then
+  head -c 32 /dev/urandom >"$stage/connections.key"
+  chgrp muse-archive "$stage/connections.key"
+  chmod 0640 "$stage/connections.key"
+  targets+=("$connection_key")
+  staged+=("$stage/connections.key")
+fi
 for file in "${app_files[@]}"; do
   targets+=("$app/$file")
   staged+=("$stage/app/$file")

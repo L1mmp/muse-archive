@@ -152,19 +152,49 @@ test('Runpod connection can retry after a network denial and filter a large GPU 
   });
   await open(page);
   await page.locator('#pod-key').click();
-  const dialog = page.getByRole('dialog');
-  const key = dialog.locator('input');
+  const access = page.locator('#pod-access');
+  await expect(page.getByRole('dialog')).not.toBeVisible();
+  const key = access.getByLabel('API-ключ Runpod');
+  await expect(key).toHaveAttribute('type','password');
   await key.fill('example-test-key');
-  await dialog.locator('.primary').click();
-  await expect(dialog.getByRole('alert')).toContainText('Cloudflare');
+  await access.getByRole('button',{name:'Показать'}).click();
+  await expect(key).toHaveAttribute('type','text');
+  await access.locator('.primary').click();
+  await expect(access.getByRole('alert')).toContainText('Cloudflare');
   await expect(key).toHaveValue('');
+  await expect(key).toHaveAttribute('type','password');
   await key.fill('example-test-key');
-  await dialog.locator('.primary').click();
+  await access.locator('.primary').click();
   await expect(page.locator('#pod-note')).toContainText('billing:read');
   await page.getByLabel('Поиск GPU').fill('GPU 7');
   await expect(page.locator('[data-gpu]:visible')).toHaveCount(1);
   await page.locator('[data-gpu="card7"]').click();
   await expect(page.locator('.pod-cost strong')).toHaveText('$8.02');
+});
+
+test('Token panel on mobile clears drafts and confirms removal from shared storage',async ({page})=>{
+  await page.setViewportSize({width:375,height:812});
+  let removed = false;
+  await page.route('**/api/admin/runpod', route=>{
+    const {action,hub}=route.request().postDataJSON();
+    if (action==='hubDisconnect') removed=hub==='studio';
+    const result={state:{connection:null,hub:'studio',unreadable:['Runpod']},library:{flows:[]},hubDisconnect:{hub:null}};
+    return route.fulfill({json:result[action]});
+  });
+  await open(page);
+  await expect(page.locator('#pod-key-warning')).toContainText('Runpod');
+  await page.locator('#pod-key').click();
+  await page.getByLabel('API-ключ Runpod').fill('dummy-draft');
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(375);
+  await page.keyboard.press('Escape');
+  await page.locator('#pod-key').click();
+  await expect(page.getByLabel('API-ключ Runpod')).toHaveValue('');
+  await page.locator('#pod-hub').click();
+  await expect(page.locator('#pod-access input')).toHaveCount(0);
+  expect(removed).toBe(false);
+  await page.getByRole('button',{name:'Отключить и удалить ключ'}).click();
+  await expect(page.locator('#pod-hub')).toHaveText('Подключить Hugging Face');
+  expect(removed).toBe(true);
 });
 
 test('Mock API supports connected sessions, balance, ComfyUI, LoRA and stop', async ({page})=>{
@@ -187,9 +217,10 @@ test('Mock API supports connected sessions, balance, ComfyUI, LoRA and stop', as
   const dialog = page.getByRole('dialog');
   for (const [id,key] of [['pod-key','test-key-placeholder'],['pod-hub','hf_test_placeholder']]) {
     await page.locator('#'+id).click();
-    await dialog.locator('input').fill(key);
-    await dialog.locator('.primary').click();
-    await expect(dialog).not.toBeVisible();
+    const access = page.locator('#pod-access');
+    await access.locator('input').fill(key);
+    await access.locator('.primary').click();
+    await expect(access.locator('form')).toHaveCount(0);
     await expect(page.locator('body')).not.toContainText(key);
   }
   await page.locator('[data-template="comfy"]').click();

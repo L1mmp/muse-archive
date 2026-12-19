@@ -3,3 +3,5 @@ python-dotenv>=0.19,<2
 yarl>=1.8,<2
 Telethon==1.46.0
 opentele2==2.0.0
+cryptography>=44
+pywin32>=308; sys_platform == "win32"

@@ -1,4 +1,4 @@
-"""Runpod REST v2. Shared credentials stay in server memory."""
+"""Runpod REST v2. Shared connections are restored locally before any provider requests."""
 import asyncio
 import base64
 import json
@@ -14,6 +14,7 @@ from urllib.parse import quote, unquote, urlsplit
 import aiohttp
 
 from common import ROOT, Problem, require, timestamp, uid
+from secret_store import SecretStore
 
 IMAGE = "jkhlk/comfyui-ready@sha256:0a90793be6dd28c730e97d1a6c2bd77f2a331ddf64a84c24a7c78b900cf6d456"
 WORKFLOWS = {"animator_v21": 48, "animator_v25": 48, "ofm_nsfw": 24}
@@ -665,8 +666,12 @@ class Runpod:
     def __init__(self, db):
         self.library = Library(db)
         self.files = bundled_graphs()
-        self.client = None
-        self.hf_token = self.hub = None
+        self.secrets = SecretStore(db)
+        runpod = self.secrets.load("Runpod")
+        hub = self.secrets.load("Hugging Face")
+        self.client = Client(runpod["key"]) if runpod else None
+        self.hf_token = hub["key"] if hub else None
+        self.hub = hub["name"] if hub else None
 
     def available_graphs(self):
         graphs = dict(self.files)
@@ -686,6 +691,7 @@ class Runpod:
             return dict(result, flows=self.library.list(), presets=self.library.presets(),
                         bundled=list(self.available_graphs()))
         client = self.client
+        warning = {"unreadable": sorted(self.secrets.unreadable)} if self.secrets.unreadable else {}
         if action == "hubConnect":
             token = data.get("key")
             require(isinstance(token, str) and re.fullmatch("hf_[A-Za-z0-9_-]{8,500}", token),
@@ -693,10 +699,12 @@ class Runpod:
             name = await hub_request(token)
             check()
             require(self.hub is None, "Hugging Face уже подключён. Обновите страницу.", 409)
+            self.secrets.save("Hugging Face", key=token, name=name)
             self.hf_token, self.hub = token, name
             return {"hub": name}
         if action == "hubDisconnect":
             require(self.hub and data.get("hub") == self.hub, "Подключение изменилось.", 409)
+            self.secrets.remove("Hugging Face")
             self.hf_token = self.hub = None
             return {"hub": None}
         if action == "connect":
@@ -705,29 +713,31 @@ class Runpod:
                      if data.get("partial") is True else await new.snapshot(True))
             check()
             require(self.client is None, "Runpod уже подключён. Обновите страницу.", 409)
+            self.secrets.save("Runpod", key=new.key)
             self.client = new
             return dict(state, hub=self.hub)
         if action == "state" and client is None:
-            return {"connection": None, "hub": self.hub}
+            return {"connection": None, "hub": self.hub, **warning}
         require(client and (action == "state" or data.get("connection") == client.id),
                 "Подключение изменилось или истекло. Обновите страницу.", 409)
         if action == "disconnect":
             require(not client.lock.locked(), "Дождитесь окончания операции с подом.", 409)
+            self.secrets.remove("Runpod")
             for task in client.tasks:
                 task.cancel()
             self.client = None
             return {"connection": None, "hub": self.hub}
         if action == "state":
             if data.get("partial") is True:
-                return {"connection": client.id, "hub": self.hub, "partial": True}
+                return {"connection": client.id, "hub": self.hub, "partial": True, **warning}
             try:
                 state = await client.snapshot(data.get("catalog") is True or data.get("connection") != client.id,
                                               *configuration(data))
             except Problem as error:
-                return {"connection": client.id, "hub": self.hub, "error": str(error)}
+                return {"connection": client.id, "hub": self.hub, "error": str(error), **warning}
             check()
             require(self.client is client, "Подключение изменилось. Обновите страницу.", 409)
-            return dict(state, hub=self.hub)
+            return dict(state, hub=self.hub, **warning)
 
         def current():
             check()

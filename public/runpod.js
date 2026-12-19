@@ -130,6 +130,8 @@ export function createRunpod({api,h,ico,panel,dialog,notice}) {
     $('#pod-hub').disabled=!!data.initializing;
     $('#pod-count').textContent=data.initializing||data.sessionsLoading?'Загрузка сеансов…':
       'Активно · '+data.pods.filter(active).length+' / '+(data.maxActive||2)+(data.pending?' · проверяем запуск':'');
+    $('#pod-key-warning').textContent=data.unreadable?.length?
+      'Muse не удалось расшифровать ключи для '+data.unreadable.join(', ')+'. Проверьте хранилище сервера или подключите сервис заново.':'';
     $('#pod-library-status').textContent=data.libraryError||'';
     $('#pod-library-status').hidden=!data.libraryError;
     controls.checkout();
@@ -185,7 +187,9 @@ export function createRunpod({api,h,ico,panel,dialog,notice}) {
         if (!valid()||$('.flow-form')) return;
         setFlows(library,flow.id);
         data.libraryError=null;
+        const access = $('#pod-access');
         render();
+        if (access.firstChild) $('#pod-access').replaceWith(access);
       }).catch(e=>{
         if (valid()) {
           data.libraryError='Библиотека не обновилась. '+e.message;
@@ -215,7 +219,9 @@ export function createRunpod({api,h,ico,panel,dialog,notice}) {
         }
         data.libraryError=libraryError;
       }
+      if (result.hub!==data.hub) $('#pod-access').replaceChildren();
       data.hub=result.hub;
+      data.unreadable=result.unreadable;
       data.partial=!!result.partial;
       if (result.connection && !result.partial) {
         if (result.pods) mergePods(result);
@@ -234,7 +240,6 @@ export function createRunpod({api,h,ico,panel,dialog,notice}) {
   }
 
   function form(title, fields, label, submit) {
-    if ($('.flow-form') && ['Runpod','Hugging Face'].includes(title)) return notice('Сначала завершите редактирование флоу.');
     if (busy) return notice('Идёт обновление, повторите через секунду.');
     panel(title, `<form class="admin-form pod-form" autocomplete="off">${fields}
       <div class="admin-error" role="alert"></div>
@@ -272,38 +277,112 @@ export function createRunpod({api,h,ico,panel,dialog,notice}) {
   }
 
   function credentials(hub) {
+    if (busy) return;
+    if ($('.flow-form')) return notice('Сначала завершите редактирование флоу.');
     const name = hub ? 'Hugging Face' : 'Runpod';
     const connected = hub ? data.hub : data.connection;
-    const hint = hub ? '<p>Для приватных LoRA нужен персональный токен с правом чтения. Доступные ему модели смогут скачивать все участники Muse.</p>'
-      : `<div class="rp-permissions">
-        <div><span>Просмотр подов</span><code>pods:read</code></div>
-        <div><span>Цены и GPU</span><code>catalog:read</code></div>
-        <div><span>Баланс</span><code>billing:read</code></div>
-        <div><span>Сетевые диски, по желанию</span><code>volumes:read</code></div>
-        <div><span>Запуск, остановка и файлы</span><code>pods:write</code></div>
-      </div><a class="text-action" target="_blank" rel="noopener noreferrer" href="https://docs.runpod.io/get-started/credentials">Где создать ключ Runpod ↗</a>`;
-    const fields = connected
-      ? `<p>Отключить ${name} у всех участников Muse? Запущенные поды продолжат работу и расход средств.</p>`
-      : `${hint}<label>${hub?'Токен':'API-ключ'} ${name}
-          <input name="secret" type="password" required autocomplete="off" maxlength="512" spellcheck="false"></label>
-          <p>${hub?'':'Все участники Muse смогут создавать платные поды и выключать их. '}Ключ останется в памяти сервера до отключения или перезапуска.</p>`;
-    form(name, fields, connected?'Отключить':'Подключить', async el=>{
-      const key = el.elements.secret?.value.trim();
-      el.reset();
+    const target = root, slot = $('#pod-access');
+    const trigger = hub?'#pod-hub':'#pod-key';
+    const close = ()=>{
+      slot.replaceChildren();
+      $(trigger).focus({preventScroll:true});
+    };
+    if (slot.firstChild?.dataset.provider===name) return close();
+    const permissions = hub ? [['Чтение моделей','Read']] : [
+      ['Список подов','pods:read'],['Видеокарты и цены','catalog:read'],['Баланс','billing:read'],
+      ['Управление подами','pods:write'],['Сетевые диски, по желанию','volumes:read']
+    ];
+    const url = hub?'https://huggingface.co/settings/tokens':'https://docs.runpod.io/get-started/credentials';
+    const label = hub?'Токен Hugging Face':'API-ключ Runpod';
+    slot.innerHTML = `<form class="rp-access box rp:grid" data-provider="${name}" autocomplete="off" method="post">
+      <aside class="rp:grid rp:content-start rp:gap-4">
+        <div class="rp:flex rp:items-center rp:gap-3">
+          <span class="rp-emblem">${ico(hub?'layers':'grid',22)}</span>
+          <div><h2>${name}</h2><span>${hub?'Приватные модели':'Облачные GPU'}</span></div>
+        </div>
+        ${connected?'':`<div class="rp-permissions">${permissions.map(([title,scope])=>
+          `<div><span>${title}</span><code>${scope}</code></div>`).join('')}</div>
+          <a class="rp:inline-flex rp:items-center rp:gap-1" target="_blank" rel="noopener noreferrer"
+            href="${url}">${hub?'Создать токен':'Как создать ключ'} ${ico('arrow',15)}</a>`}
+      </aside>
+      <div class="rp-access-body rp:flex rp:flex-col rp:gap-4 rp:min-w-0">
+        <div class="rp:flex rp:items-center rp:justify-between rp:gap-2">
+          <h2>${connected?'Отключить '+name+'?':'Подключить '+name}</h2>
+          <button type="button" class="iconbtn" aria-label="Закрыть форму подключения">${ico('close',16)}</button>
+        </div>
+        ${connected?`<p>Muse удалит сохранённый ключ для всех участников. ${hub?'Скачивание приватных моделей потребует нового подключения.':'Запущенные поды продолжат работу и расход средств.'}</p>`:`
+          <div class="rp:grid rp:gap-2">
+            <label for="rp-token">${label}</label>
+            <div class="rp-token-field rp:flex rp:items-center rp:gap-2">
+              ${ico('link',18)}
+              <input id="rp-token" class="rp:flex-1" type="password" required autocomplete="off"
+                autocapitalize="off" maxlength="512" spellcheck="false" placeholder="${hub?'hf_':'rpa_'}••••••••••••••••">
+              <button type="button" class="rp-reveal">Показать</button>
+            </div>
+          </div>
+          <div class="rp-safe rp:flex rp:gap-2">
+            <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><path d="M12 2 3 6v5q0 7 9 11 9-4 9-11V6Z M8 12l3 3 5-6"/></svg>
+            <div><b>Ключ хранится на сервере в зашифрованном виде</b>
+            <small>После обновления Muse подключение восстановится автоматически. ${hub?'Все участники смогут скачивать доступные токену модели.':'Все участники смогут управлять платными подами в пределах прав ключа.'}</small></div>
+          </div>`}
+        <div role="alert" class="admin-error"></div>
+        <div class="rp:flex rp:flex-wrap rp:justify-end rp:gap-2 rp:mt-auto">
+          <button type="button" class="secondary">Отмена</button>
+          <button class="primary">${connected?'Отключить и удалить ключ':'Проверить и подключить'}</button>
+        </div>
+      </div>
+    </form>`;
+    const el = slot.firstElementChild, input = el.querySelector('input');
+    const submit = el.querySelector('.primary');
+    const error = el.querySelector('[role=alert]');
+    el.querySelector('.iconbtn').onclick = el.querySelector('.secondary').onclick = close;
+    el.onkeydown = e=>{if (e.key==='Escape' && !busy) close();};
+    function reveal(show) {
+      input.type = show?'text':'password';
+      el.querySelector('.rp-reveal').textContent = show?'Скрыть':'Показать';
+    }
+    if (input) el.querySelector('.rp-reveal').onclick = () => reveal(input.type==='password');
+    el.onsubmit = async e=>{
+      e.preventDefault();
+      if (busy || target!==root || !el.isConnected) return;
+      const key = input?.value.trim();
+      if (input) {input.value='';reveal(false);}
       const action = hub ? (connected?'hubDisconnect':'hubConnect') : (connected?'disconnect':'connect');
-      const result = await call(action,{key,hub:data.hub,partial:true});
-      if (!root?.isConnected) return;
-      if (hub) data.hub = result.hub;
-      else {
-        plan = initialPlan();
-        const version=++revision;
-        data = result.connection ? {gpus:[],gpusError:'Загрузка GPU…',...result} : demo(result.hub,plan);
-        if (result.partial) setTimeout(()=>{if (root?.isConnected && revision===version) loadExternal(true,version,false);},0);
-        pendingLaunch = null;
-        updated = Date.now();
+      const caption = submit.textContent;
+      submit.textContent = connected?'Отключаем…':'Проверяем ключ…';
+      error.textContent = '';
+      el.inert = busy = true;
+      $('#flow-library').inert = true;
+      try {
+        const result = await call(action,{key,hub:data.hub,partial:true});
+        if (target!==root || !target.isConnected) return;
+        const unreadable = data.unreadable?.filter(p=>p!==name);
+        if (hub) data.hub = result.hub;
+        else {
+          plan = initialPlan();
+          const version=++revision;
+          data = result.connection ? {gpus:[],gpusError:'Загрузка GPU…',...result} : demo(result.hub,plan);
+          if (result.partial) loadExternal(true,version,false);
+          pendingLaunch = null;
+          updated = Date.now();
+        }
+        data.unreadable = unreadable;
+        render();
+        $(trigger).focus({preventScroll:true});
+        notice(name + (connected?' отключён, ключ удалён':' подключён, ключ сохранён'));
+      } catch (e) {
+        error.textContent = e.message;
+      } finally {
+        if (target===root) {
+          busy = false;
+          $('#flow-library').inert = false;
+        }
+        el.inert = false;
+        submit.textContent = caption;
       }
-      return name + (connected?' отключён':' подключён');
-    });
+    };
+    (input||el.querySelector('.secondary')).focus({preventScroll:true});
+    slot.scrollIntoView({block:'nearest'});
   }
 
   function setFlows({flows:list,bundled=[],presets=[]},id) {
@@ -350,6 +429,8 @@ export function createRunpod({api,h,ico,panel,dialog,notice}) {
         </div>
         <small id="pod-note" class="rp:relative"></small>
       </section>
+      <div id="pod-key-warning" class="admin-error" role="status"></div>
+      <div id="pod-access"></div>
       <section class="rp-sessions">
         <div class="rp:flex rp:flex-wrap rp:items-center rp:gap-3">
           <h2>Сеансы</h2><span id="pod-count"></span>

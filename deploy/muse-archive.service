@@ -8,6 +8,7 @@ Group=muse-archive
 WorkingDirectory=/opt/muse-archive
 Environment=MUSE_UPDATE_DIR=/var/lib/muse-archive-update
 Environment=MUSE_AUTO_UPDATE=1
+Environment=MUSE_CONNECTION_KEY_FILE=/etc/muse-archive-connections.key
 EnvironmentFile=/etc/muse-archive.env
 ExecStartPre=/opt/muse-archive/.venv/bin/python -s -B -X utf8 /opt/muse-archive/server.py --check
 ExecStart=/opt/muse-archive/.venv/bin/python -s -B -X utf8 /opt/muse-archive/server.py

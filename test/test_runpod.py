@@ -2,6 +2,7 @@ import asyncio
 import base64
 import io
 import json
+import os
 import struct
 import tempfile
 import unittest
@@ -108,7 +109,9 @@ class RunpodTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
-        self.db = accounts.connect(Path(temp.name) / "db")
+        self.path = Path(temp.name) / "db"
+        self.enterContext(patch.dict(os.environ, MUSE_CONNECTION_KEY_FILE=""))
+        self.db = accounts.connect(self.path)
         self.addCleanup(self.db.close)
         self.provider = runpod.Runpod(self.db)
         self.requests = []
@@ -186,6 +189,74 @@ class RunpodTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone((await self.request("state", user="first"))["connection"])
         with self.assertRaises(Problem):
             await self.request("stop", **auth, id="testpod", startedAt=POD["startedAt"])
+
+    def restart(self):
+        self.db.close()
+        self.db = accounts.connect(self.path)
+        self.addCleanup(self.db.close)
+        self.provider = runpod.Runpod(self.db)
+
+    async def test_encrypted_connections_survive_restart_until_disconnected(self):
+        auth = await self.connect()
+        with patch("runpod.hub_request", return_value="owner"):
+            await self.request("hubConnect", key="hf_dummy_token")
+        self.requests.clear()
+        self.restart()
+        self.assertEqual(self.requests, [])
+        state = await self.request("state", partial=True)
+        self.assertNotEqual(state["connection"], auth["connection"])
+        self.assertEqual(state["hub"], "owner")
+        self.assertEqual(self.provider.client.key, "fake-runpod-key")
+        self.assertEqual(self.provider.hf_token, "hf_dummy_token")
+        for secret in ("fake-runpod-key", "hf_dummy_token"):
+            self.assertNotIn(secret, json.dumps(state))
+            self.assertNotIn(secret.encode(), self.path.read_bytes())
+        with self.assertRaises(Problem):
+            await self.request("disconnect", **auth)
+        await self.request("disconnect", connection=state["connection"])
+        self.restart()
+        self.assertEqual(await self.request("state"), {"connection": None, "hub": "owner"})
+        await self.request("hubDisconnect", hub="owner")
+        self.restart()
+        self.assertEqual(await self.request("state"), {"connection": None, "hub": None})
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM provider_secrets").fetchone()[0], 0)
+
+    async def test_server_key_file_and_damaged_credentials(self):
+        key = self.path.with_name("server.key")
+        key.touch(mode=0o600)
+        key.write_bytes(os.urandom(32))
+        with patch.dict(os.environ, MUSE_CONNECTION_KEY_FILE=str(key)):
+            self.restart()
+            await self.connect()
+            self.restart()
+            self.assertEqual(self.provider.client.key, "fake-runpod-key")
+            first = key.read_bytes()
+            key.write_bytes(os.urandom(32))
+            self.restart()
+            self.assertEqual((await self.request("state"))["unreadable"], ["Runpod"])
+            self.assertIsNone(self.provider.client)
+            key.write_bytes(first)
+            self.restart()
+            self.assertEqual(self.provider.client.key, "fake-runpod-key")
+            with self.db:
+                self.db.execute("UPDATE provider_secrets SET encrypted=zeroblob(45)")
+            self.restart()
+            self.assertIsNone(self.provider.client)
+            self.assertEqual((await self.request("state", partial=True))["unreadable"], ["Runpod"])
+            await self.connect()
+            self.assertNotIn("unreadable", await self.request("state", partial=True))
+
+    async def test_failed_validation_or_storage_does_not_connect(self):
+        with patch("runpod.Client.sessions", side_effect=Problem(403, "denied")), self.assertRaises(Problem):
+            await self.request("connect", key="fake-runpod-key", partial=True)
+        with patch("runpod.hub_request", side_effect=Problem(403, "denied")), self.assertRaises(Problem):
+            await self.request("hubConnect", key="hf_dummy_token")
+        with patch.dict(os.environ, MUSE_CONNECTION_KEY_FILE=str(self.path.with_name("missing"))):
+            self.restart()
+            with self.assertRaises(Problem):
+                await self.connect()
+            self.assertIsNone(self.provider.client)
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM provider_secrets").fetchone()[0], 0)
 
     async def test_partial_state_is_local_and_sections_are_independent(self):
         auth = await self.connect()
