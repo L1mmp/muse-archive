@@ -1646,7 +1646,7 @@ function uploadFeedMedia(refresh){
   panel('Добавить '+noun,`<form id="form" class="feed-upload">
     <label>${photos?'Фото PNG, JPEG или WebP':'Файл MP4 или несколько файлов'}
       <input type="file" name="video" accept="${photos?'image/png,image/jpeg,image/webp':'video/mp4,.mp4'}" multiple required>
-      <small>${photos?'До 16 МиБ на фото':'До 64 МиБ на ролик'}</small>
+      <small>${photos?'Можно выбрать сразу несколько фото. До 16 МиБ на фото':'До 64 МиБ на ролик'}</small>
     </label>
     <label hidden>Название<input name="title" maxlength="160" placeholder="По умолчанию — имя файла"></label>
     <ul class="feed-files" hidden></ul>
@@ -1679,39 +1679,64 @@ function uploadFeedMedia(refresh){
     status.hidden=false;
     let completed=batch.filter(item=>item.done).length;
     try {
+      function checkActive(){
+        if(!dialog.open || form!==$('#form') || generation!==authGeneration) throw Error('Загрузка остановлена.');
+      }
+      function finish(item,error){
+        item.row.dataset.state=error?'failed':'done';
+        item.row.querySelector('small').textContent=error || 'Готово';
+        if(!error) { item.done=true; completed++; }
+      }
+      let pending=[], bytes=0;
+      async function flush(){
+        if(!pending.length) return;
+        checkActive();
+        label.textContent=`Загружено ${completed} из ${batch.length} · Отправка ${pending.length} фото`;
+        try {
+          const items=pending.map(entry=>entry.data);
+          const {results}=await api('/api/photo-feed',{items},{useModel:false});
+          if(results?.length!==pending.length) throw Error('Проверьте ответ сервера.');
+          results.forEach((result,i)=>finish(pending[i].item,result.id ? null : result.error || 'Ошибка загрузки'));
+        } catch(error) {
+          if(error.status===401) throw error;
+          pending.forEach(({item})=>finish(item,error.message));
+        }
+        pending=[];
+        bytes=0;
+        progress.max=batch.length;
+        progress.value=completed;
+      }
       for(const [index,item] of batch.entries()){
         if(item.done) continue;
-        if(!dialog.open || form!==$('#form') || generation!==authGeneration) throw Error('Загрузка остановлена.');
-        const row=files.children[index];
-        const state=row.querySelector('small');
-        row.dataset.state='loading';
-        state.textContent='Загрузка…';
-        label.textContent=`Загружено ${completed} из ${batch.length} · ${item.file.name}`;
+        checkActive();
+        const file=item.file;
+        if(photos && (pending.length===32 || bytes+file.size>16*1024*1024)) await flush();
+        checkActive();
+        item.row=files.children[index];
+        item.row.dataset.state='loading';
+        item.row.querySelector('small').textContent='Загрузка…';
+        label.textContent=`Загружено ${completed} из ${batch.length} · ${file.name}`;
         progress.removeAttribute('value');
         try {
           const custom=batch.length===1 ? title.value.trim() : '';
           if (photos) {
-            if(item.file.size>16*1024*1024) throw Error('Максимальный размер — 16 МиБ.');
-            const name=custom || item.file.name.slice(0,160);
-            const image=await readImage(item.file);
-            if(generation!==authGeneration || !dialog.open || form!==$('#form')) throw Error('Загрузка остановлена.');
-            await api('/api/photo-feed',{title:name,image},{useModel:false});
+            if(file.size>16*1024*1024) throw Error('Максимальный размер — 16 МиБ.');
+            const image=await readImage(file);
+            pending.push({item,data:{title:custom || file.name.slice(0,160),image}});
+            bytes+=file.size;
           } else {
-            validateMp4(item.file);
-            const name=custom || item.file.name.replace(/\.mp4$/i,'').trim().slice(0,160) || 'Видео';
+            validateMp4(file);
+            const name=custom || file.name.replace(/\.mp4$/i,'').trim().slice(0,160) || 'Видео';
             const params=new URLSearchParams({title:name,uploadKey:item.key});
-            await uploadMp4(item.file,'/api/feed/videos?'+params,progress);
+            await uploadMp4(file,'/api/feed/videos?'+params,progress);
+            finish(item);
           }
-          item.done=true;
-          completed++;
-          row.dataset.state='done';
-          state.textContent='Готово';
         } catch(error) {
           if(error.status===401) throw error;
-          row.dataset.state='failed';
-          state.textContent=error.message;
+          finish(item,error.message);
         }
       }
+      await flush();
       if(completed<batch.length){
         status.hidden=true;
         button.textContent='Повторить для остальных';

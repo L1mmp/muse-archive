@@ -575,8 +575,21 @@ class Muse:
             result = board.save_task(self.db, login, data)
             created = data["action"] == "create"
         elif route == "/api/photo-feed":
-            result = self.photos.upload(login, data)
-            created = changed = not result.get("duplicate")
+            if "items" in data:
+                items = data["items"]
+                require(isinstance(items, list) and 1 <= len(items) <= 32, "От 1 до 32 фото за запрос.")
+                results = []
+                for item in items:
+                    try:
+                        require(isinstance(item, dict))
+                        results.append(self.photos.upload(login, item))
+                    except Problem as exc:
+                        results.append({"error": str(exc)})
+                result = {"results": results}
+                created = changed = any("id" in r and not r.get("duplicate") for r in results)
+            else:
+                result = self.photos.upload(login, data)
+                created = changed = not result.get("duplicate")
         elif route == "/api/photo-feed/review":
             changed = self.photos.review(login, data)
             result = {"ok": True}

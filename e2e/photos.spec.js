@@ -7,7 +7,9 @@ test('photos require distinct votes and drop out of accepted on a changed vote',
   const file = { name:'001.png', mimeType:'image/png', buffer:Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64') };
   await page.getByRole('button',{name:'Добавить фото'}).click();
   await page.getByLabel('Фото PNG').setInputFiles([file,file]);
+  const sent=page.waitForRequest(r=>r.method()==='POST' && r.url().endsWith('/api/photo-feed'));
   await page.getByRole('button',{name:/Загрузить/}).click();
+  expect((await sent).postDataJSON().items).toHaveLength(2);
   const photo=page.locator('.feed-screen img');
   await expect(photo).toBeVisible();
   expect((await request.get(await photo.getAttribute('src'))).status()).toBe(401);
@@ -82,4 +84,16 @@ test('inspect the original, zoom and pan without changing votes', async ({page})
   await page.locator('#dismiss').click();
   await expect(photo).toBeVisible();
   expect((await (await page.request.get('/api/photo-feed')).json())[0].vote).toBeNull();
+});
+
+test('photo batch preserves valid files, order and duplicate IDs', async ({page}) => {
+  await signIn({page});
+  const image=await page.evaluate(()=>document.createElement('canvas').toDataURL());
+  const item={title:'a.png',image};
+  const upload=items=>page.request.post('/api/photo-feed',{data:{items}});
+  const {results}=await (await upload([item,{},item])).json();
+  expect(results[0].id).toBeTruthy();
+  expect(results[1].error).toBeTruthy();
+  expect(results[2]).toMatchObject({duplicate:true,id:results[0].id});
+  expect((await upload(Array(33).fill(item))).ok()).toBe(false);
 });
