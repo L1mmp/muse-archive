@@ -1,0 +1,3 @@
+[submodule "wan-mix"]
+	path = pipelines/wan-mix
+	url = https://github.com/L1mmp/Wan-MIX.git
