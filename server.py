@@ -130,8 +130,13 @@ def normalize_origin(raw):
 async def chunks(request, limit):
     require(request.content_length is None or request.content_length <= limit, "Превышен размер запроса.", 413)
     size = 0
-    async with asyncio.timeout(120):
-        async for part in request.content.iter_chunked(128 * 1024):
+    photo = request.path == "/api/photo-feed"
+    async with asyncio.timeout(600 if photo else 120):
+        while True:
+            async with asyncio.timeout(45 if photo else None):
+                part = await request.content.read(128 * 1024)
+            if not part:
+                break
             size += len(part)
             require(size <= limit, "Превышен размер запроса.", 413)
             yield part
@@ -340,6 +345,7 @@ class Muse:
         self.admin_dir = path.with_name(path.name + ".admin")
         self.events = Events()
         self.media = metadata.Metadata()
+        self.photo_uploads = 0
         self.updates = Updates(os.getenv("MUSE_UPDATE_DIR"), os.getenv("MUSE_AUTO_UPDATE") == "1")
 
     @cached_property
@@ -442,17 +448,24 @@ class Muse:
             raise Problem(
                 503, "Архив обновляется. Повторите сохранение через несколько секунд.", **{"Retry-After": "5"}
             )
-        upload = bool(item or video or meta or telegram or route in ("/api/feed/use", "/api/photo-feed"))
+        photo = route == "/api/photo-feed"
+        if photo and self.photo_uploads >= 4:
+            raise Problem(503, "Загружаются четыре пачки фото. Попробуйте позже.", **{"Retry-After": "5"})
+        upload = bool(item or video or meta or telegram or route == "/api/feed/use")
         if upload and self.updates.uploading:
             raise Problem(503, "Архив обрабатывает другую загрузку. Попробуйте позже.", **{"Retry-After": "5"})
         if upload:
             self.updates.uploading = True
+        if photo:
+            self.photo_uploads += 1
         self.updates.writes += 1
         try:
             return await self.post(req, login, model, check, meta, video)
         finally:
             if upload:
                 self.updates.uploading = False
+            if photo:
+                self.photo_uploads -= 1
             self.updates.writes -= 1
 
     async def get(self, req, login, model, check):

@@ -1710,7 +1710,7 @@ function uploadFeedMedia(refresh){
         if(item.done) continue;
         checkActive();
         const file=item.file;
-        if(photos && (pending.length===32 || bytes+file.size>16*1024*1024)) await flush();
+        if(photos && (pending.length===32 || bytes+file.size>3*1024*1024)) await flush();
         checkActive();
         item.row=files.children[index];
         item.row.dataset.state='loading';
