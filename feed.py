@@ -1,10 +1,11 @@
-"""Shared videos with a separate review from each archive account."""
+"""Shared photos and videos with a separate review from each archive account."""
 
+import hashlib
 import tempfile
 from pathlib import Path
 from uuid import NAMESPACE_URL, uuid5
 
-from archive import UUID, is_mp4, text
+from archive import UUID, decode_image, is_mp4, text
 from common import require, timestamp, uid
 
 
@@ -145,3 +146,76 @@ class Feed:
                   WHERE excluded.vote IS NOT NULL AND feed_reviews.vote IS NOT excluded.vote
             """, (ident, login, vote)).rowcount
         return bool(changed)
+
+
+class PhotoFeed:
+    """A photo remains unseen until its first explicit vote by this account."""
+
+    def __init__(self, db, vault):
+        self.db = db
+        self.directory = vault / "feed-photos"
+        self.directory.mkdir(exist_ok=True)
+        db.executescript("""
+            CREATE TABLE IF NOT EXISTS feed_photos (
+                id TEXT PRIMARY KEY, title TEXT NOT NULL, created_at TEXT NOT NULL,
+                author TEXT NOT NULL REFERENCES accounts(login), suffix TEXT NOT NULL,
+                digest TEXT UNIQUE NOT NULL
+            ) STRICT;
+            CREATE TABLE IF NOT EXISTS feed_photo_reviews (
+                photo TEXT NOT NULL REFERENCES feed_photos(id),
+                login TEXT NOT NULL REFERENCES accounts(login),
+                vote TEXT NOT NULL CHECK(vote IN ('like', 'dislike')),
+                PRIMARY KEY (photo, login)
+            ) STRICT;
+        """)
+
+    def photos(self, login):
+        return [dict(id=r["id"], title=r["title"], createdAt=r["created_at"],
+                     author=r["author"], mine=r["author"] == login, vote=r["vote"],
+                     approved=r["likes"] >= 2, suffix=r["suffix"])
+                for r in self.db.execute("""
+                    SELECT p.*, MAX(CASE WHEN r.login = ? THEN r.vote END) AS vote,
+                           COUNT(CASE WHEN r.vote = 'like' THEN 1 END) AS likes
+                    FROM feed_photos p LEFT JOIN feed_photo_reviews r ON p.id = r.photo
+                    GROUP BY p.id ORDER BY p.created_at DESC, p.rowid DESC
+                """, (login,))]
+
+    def upload(self, login, data):
+        title = text(data.get("title"), 160)
+        require(title, "Добавьте название.")
+        name, raw = decode_image(data.get("image"))
+        digest = hashlib.sha256(raw).hexdigest()
+        existing = self.db.execute("SELECT id FROM feed_photos WHERE digest=?", (digest,)).fetchone()
+        if existing:
+            return {"id": existing["id"], "duplicate": True}
+        ident, suffix = Path(name).stem, Path(name).suffix
+        target = self.directory / name
+        file = target.open("xb")
+        try:
+            with file:
+                file.write(raw)
+            with self.db:
+                self.db.execute("INSERT INTO feed_photos VALUES (?, ?, ?, ?, ?, ?)",
+                                (ident, title, timestamp(), login, suffix, digest))
+        except Exception:
+            target.unlink(missing_ok=True)
+            raise
+        return {"id": ident}
+
+    def file(self, ident):
+        require(isinstance(ident, str) and UUID.fullmatch(ident), "Фото не найдено.", 404)
+        row = self.db.execute("SELECT suffix FROM feed_photos WHERE id=?", (ident,)).fetchone()
+        require(row, "Фото не найдено.", 404)
+        path = self.directory / (ident + row["suffix"])
+        require(path.is_file() and not path.is_symlink(), "Фото не найдено.", 404)
+        return path
+
+    def review(self, login, data):
+        require(data.keys() == {"id", "vote"} and data["vote"] in ("like", "dislike"))
+        self.file(data["id"])
+        with self.db:
+            return bool(self.db.execute("""
+                INSERT INTO feed_photo_reviews VALUES (?, ?, ?)
+                ON CONFLICT(photo, login) DO UPDATE SET vote=excluded.vote
+                WHERE feed_photo_reviews.vote != excluded.vote
+            """, (data["id"], login, data["vote"])).rowcount)

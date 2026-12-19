@@ -85,7 +85,7 @@ let events, serverRevision, pollTimer, refreshRequested=false, refreshing=false,
 let reloadPending=false, saving=0, refreshAfterVideo=false;
 const route = () => location.hash.slice(1) || 'overview';
 const inAdmin = () => route().split('/')[0] === 'admin';
-const inFeed = () => route().split('/')[0] === 'feed' || route() === 'knowledge/videos';
+const inFeed = () => ['feed','photos'].includes(route().split('/')[0]) || route() === 'knowledge/videos';
 let admin, archiveHash = '#overview';
 let feed;
 const modelId = new URLSearchParams(location.search).get('model') ?? 'default';
@@ -269,7 +269,7 @@ const sectionGroups = [
   ['Работа с моделью', [['spec','Мастер-спека','spec'], ['guide','Чеклист генерации','checklist'], ['guideline','Гайдлайн','lore']]]
 ];
 $('#sections').insertAdjacentHTML('beforebegin',shortcuts.map(([id,text])=>`<a href="#${id}">${text}</a>`).join(''));
-$('#sections').insertAdjacentHTML('beforebegin',`<a href="#feed" aria-label="Видеолента" title="Видеолента">${ico('reels',20)}<span>Видеолента</span></a>`);
+$('#sections').insertAdjacentHTML('beforebegin',`<a href="#photos" aria-label="Фотолента" title="Фотолента">${ico('photo',20)}<span>Фотолента</span></a><a href="#feed" aria-label="Видеолента" title="Видеолента">${ico('reels',20)}<span>Видеолента</span></a>`);
 $('#sections .menu-panel').innerHTML=sectionGroups.map(([label,links])=>
   `<div class="${label?'menu-group':'mobile-links'}">
     ${label?`<strong>${label}</strong>`:''}
@@ -305,7 +305,7 @@ function navigation() {
   $('#mode-switch').setAttribute('aria-label',activeAdmin?'Вернуться в Muse Archive':'Muse Admin');
   $('#find').hidden=emptyArchive;
   for(const link of document.querySelectorAll('#tabs a')) {
-    link.hidden=emptyArchive && !['#feed','#tasks','#knowledge/videos'].includes(link.hash);
+    link.hidden=emptyArchive && !['#feed','#photos','#tasks','#knowledge/videos'].includes(link.hash);
   }
   for(const group of document.querySelectorAll('#sections .menu-group')) {
     group.hidden=!group.querySelector('a:not([hidden])');
@@ -933,10 +933,10 @@ function render(live=false){
  if(emptyArchive && !inAdmin() && !inFeed() && !['models','trash','tasks'].includes(route())) history.replaceState(null,'','/#models');
  navigation();
  if(inFeed()){
-   document.title=route()==='knowledge/videos'?'Видеоисходники · База знаний':'Видеолента · Muse Archive';
+   document.title=route().startsWith('photos')?'Фотолента · Muse Archive':route()==='knowledge/videos'?'Видеоисходники · База знаний':'Видеолента · Muse Archive';
    if(feed?.section===route() && $('#feed')) return feed.refresh();
    $('#main').innerHTML='<section id="feed"></section>';
-   feed=mountFeed($('#feed'),{section:route(),api,h,ico,upload:uploadFeedVideo,useSource,notice,syncVideoPreviews});
+   feed=mountFeed($('#feed'),{section:route(),api,h,ico,upload:uploadFeedMedia,useSource,notice,syncVideoPreviews});
    syncVideoPreviews();
    return;
  }
@@ -1530,12 +1530,14 @@ async function useSource(video){
     return modelUrl('/#item/'+encodeURIComponent(item.id),model);
   },url=>location.assign(url));
 }
-function uploadFeedVideo(refresh){
+function uploadFeedMedia(refresh){
+  const photos=route().split('/')[0]==='photos';
+  const noun=photos?'фото':'видео';
   $('.feed-screen video')?.pause();
-  panel('Добавить видео',`<form id="form" class="feed-upload">
-    <label>Файл MP4 или несколько файлов
-      <input type="file" name="video" accept="video/mp4,.mp4" multiple required>
-      <small>До 64 МиБ на ролик</small>
+  panel('Добавить '+noun,`<form id="form" class="feed-upload">
+    <label>${photos?'Фото PNG, JPEG или WebP':'Файл MP4 или несколько файлов'}
+      <input type="file" name="video" accept="${photos?'image/png,image/jpeg,image/webp':'video/mp4,.mp4'}" multiple required>
+      <small>${photos?'До 16 МиБ на фото':'До 64 МиБ на ролик'}</small>
     </label>
     <label hidden>Название<input name="title" maxlength="160" placeholder="По умолчанию — имя файла"></label>
     <ul class="feed-files" hidden></ul>
@@ -1578,11 +1580,19 @@ function uploadFeedVideo(refresh){
         label.textContent=`Загружено ${completed} из ${batch.length} · ${item.file.name}`;
         progress.removeAttribute('value');
         try {
-          validateMp4(item.file);
           const custom=batch.length===1 ? title.value.trim() : '';
-          const name=custom || item.file.name.replace(/\.mp4$/i,'').trim().slice(0,160) || 'Видео';
-          const params=new URLSearchParams({title:name,uploadKey:item.key});
-          await uploadMp4(item.file,'/api/feed/videos?'+params,progress);
+          if (photos) {
+            if(item.file.size>16*1024*1024) throw Error('Максимальный размер — 16 МиБ.');
+            const name=custom || item.file.name.slice(0,160);
+            const image=await readImage(item.file);
+            if(generation!==authGeneration || !dialog.open || form!==$('#form')) throw Error('Загрузка остановлена.');
+            await api('/api/photo-feed',{title:name,image},{useModel:false});
+          } else {
+            validateMp4(item.file);
+            const name=custom || item.file.name.replace(/\.mp4$/i,'').trim().slice(0,160) || 'Видео';
+            const params=new URLSearchParams({title:name,uploadKey:item.key});
+            await uploadMp4(item.file,'/api/feed/videos?'+params,progress);
+          }
           item.done=true;
           completed++;
           row.dataset.state='done';
@@ -1600,9 +1610,10 @@ function uploadFeedVideo(refresh){
       }
     } finally { picker.disabled=title.disabled=false; }
   },()=>{
-    if(route()!=='feed') location.hash='#feed';
+    const destination=photos?'photos':'feed';
+    if(route()!==destination) location.hash='#'+destination;
     else refresh();
-    notice(batch.length===1?'Видео добавлено':`Загружено видео: ${batch.length}`);
+    notice(photos?'Фото в ленте · '+batch.length:batch.length===1?'Видео добавлено':`Загружено видео: ${batch.length}`);
   });
 }
 function editItem(i){

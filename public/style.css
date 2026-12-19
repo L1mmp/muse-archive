@@ -67,12 +67,12 @@ body:has(#update-bar:not([hidden])) { --bar-height: calc(var(--nav-height) + var
 kbd { border: 1px solid var(--line); border-radius: 3px; padding: 1px 5px; font: 10px/1.6 var(--mono); color: var(--secondary-text); margin-left: 12px }
 #avatar { width: 23px; height: 23px; flex: none; border-radius: 50%; object-fit: cover }
 #tabs { display: flex; height: 100%; margin-inline: auto; gap: 26px; font-size: 14px; font-weight: 500 }
-#tabs a[href="#feed"] svg { display: none }
+#tabs a:is([href="#feed"],[href="#photos"]) svg { display: none }
 @media(max-width: 1000px) {
   #tabs { gap: 14px }
-  #tabs a[href="#feed"] span { display: none }
-  #tabs a[href="#feed"] svg { display: block }
-  #tabs a[href="#feed"] { width: 36px; justify-content: center }
+  #tabs a:is([href="#feed"],[href="#photos"]) span { display: none }
+  #tabs a:is([href="#feed"],[href="#photos"]) svg { display: block }
+  #tabs a:is([href="#feed"],[href="#photos"]) { width: 36px; justify-content: center }
 }
 .menu { position: relative; color: var(--secondary-text) }
 .menu summary { display: flex; align-items: center; justify-content: center; gap: 7px; cursor: pointer; list-style: none }
@@ -357,7 +357,7 @@ main:has(.signin) { min-height: 100dvh; display: grid; place-items: center; padd
   .brand { font-size: 0; gap: 0 }
   #project { max-width: 38vw }
   #tabs { margin-right: 0; font-size: 13px; gap: 5px }
-  #tabs > a:not([href="#feed"]) { display: none }
+  #tabs > a:not([href="#feed"],[href="#photos"]) { display: none }
   #sections { position: static }
   #sections .menu-panel { right: var(--gutter) }
   .menu-panel a,.menu-panel button { min-height: 44px }
@@ -642,7 +642,7 @@ main:has(#feed) { padding-block: 20px }
 .feed-card button { display: grid; place-items: center; color: inherit; background: transparent; border: 0; padding: 0; border-radius: 50%; min-width: 40px; min-height: 40px }
 .feed-card :focus-visible { outline-color: white }
 .feed-screen { position: absolute; inset: 0; cursor: pointer; z-index: -1 }
-.feed-screen video { display: block; width: 100%; height: 100%; object-fit: contain; pointer-events: none }
+.feed-screen img,.feed-screen video { display: block; width: 100%; height: 100%; object-fit: contain; pointer-events: none }
 .feed-top { display: flex; align-items: center; gap: 7px; padding: 15px; background: linear-gradient(#0807096b,transparent) }
 .feed-step,.feed-top > button,.feed-card .feed-play { background: #16131780; backdrop-filter: blur(12px); border: 1px solid #ffffff26 }
 .feed-step { display: flex; align-items: center; border-radius: 24px; margin-right: auto; font-size: 13px; font-weight: 550; font-variant-numeric: tabular-nums }
@@ -739,4 +739,11 @@ main:has(#feed) { padding-block: 20px }
 @media(max-width: 350px) {
   .feed-tabs { font-size: 11px }
   .feed-tabs a { gap: 1px }
+}
+
+.feed-tools [data-original] { display:inline-flex; margin-top:12px }
+#feed:has([data-original]) .feed-tools { margin-bottom:6px }
+@media(max-width: 460px) {
+  #feed .feed-tabs:has([href="#photos"]) { flex-wrap:wrap; font-size:12px; gap:3px }
+  #feed .feed-tabs:has([href="#photos"]) a { gap:2px; min-height:36px }
 }

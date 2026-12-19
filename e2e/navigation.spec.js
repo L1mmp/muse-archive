@@ -6,7 +6,7 @@ test('desktop groups archive and model links and keeps shortcuts visible', async
   const header = page.getByRole('banner');
   const sections = header.getByText('Разделы', { exact: true });
   const nav = header.getByRole('navigation');
-  await expect(nav.getByRole('link')).toHaveText(['Обзор', 'Задачи', 'Видеолента']);
+  await expect(nav.getByRole('link')).toHaveText(['Обзор', 'Задачи', 'Фотолента', 'Видеолента']);
   await nav.getByRole('link', { name: 'Видеолента' }).click();
   await expect(page).toHaveURL('/#feed');
   await expect(page.getByRole('heading', { level: 1 })).toHaveText('Видеолента');
@@ -32,7 +32,7 @@ test('desktop groups archive and model links and keeps shortcuts visible', async
   await expect(nav.getByRole('link', { name: 'Гайдлайн' })).toHaveAttribute('aria-current', 'page');
   await page.keyboard.press('Escape');
   await expect(sections).toBeFocused();
-  await expect(nav.getByRole('link')).toHaveCount(3);
+  await expect(nav.getByRole('link')).toHaveCount(4);
 });
 
 test('settings close when search opens and theme survives reload', async ({ page }) => {
@@ -84,7 +84,7 @@ test.describe('phone', () => {
     await nav.getByRole('link', { name: 'Видеолента' }).tap();
     await expect(page).toHaveURL('/#feed');
     await sections.tap();
-    await expect(nav.getByRole('link')).toHaveCount(10);
+    await expect(nav.getByRole('link')).toHaveCount(11);
     await expect(nav.getByRole('link', { name: 'Гайдлайн' })).toBeInViewport({ ratio: 1 });
     await nav.getByRole('link', { name: 'Материалы' }).tap();
     await page.getByLabel('Перейти в папку').selectOption('folder/prompt');

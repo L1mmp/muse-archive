@@ -1,14 +1,24 @@
-const VIEWS = {
+const VIDEO_VIEWS = {
   queue: { hash: '#feed', label: 'К оценке', empty: 'Все видео оценены' },
   watched: { hash: '#feed/watched', label: 'Просмотренные', empty: 'Просмотренных видео пока нет' },
   approve: { hash: '#feed/approve', label: 'Approve', empty: 'Видео появится здесь, когда вы оба поставите лайк' },
   done: { hash: '#knowledge/videos', label: 'Готово', empty: 'Здесь сохраняются оригиналы видео, отмеченных в Approve как готовые' }
 };
 const date = new Intl.DateTimeFormat('ru-RU', { day: 'numeric', month: 'short' });
-const mediaUrl = id => '/api/feed/media/' + encodeURIComponent(id);
+const PHOTO_VIEWS = {
+  queue: { hash: '#photos', label: 'Без оценки', empty: 'Все фото оценены' },
+  liked: { hash: '#photos/liked', label: 'Лайки', empty: 'Здесь появятся понравившиеся вам фото' },
+  disliked: { hash: '#photos/disliked', label: 'Дизлайки', empty: 'Нет фото с вашим дизлайком' },
+  accepted: { hash: '#photos/accepted', label: 'Принятые', empty: 'После двух лайков фото попадёт сюда' }
+};
 const clock = seconds => Math.floor(seconds / 60) + ':' + String(Math.floor(seconds % 60)).padStart(2, '0');
 
 export function mountFeed(root, { section, api, h, ico, upload, useSource, notice, syncVideoPreviews }) {
+  const photos = section.split('/')[0] === 'photos';
+  const VIEWS = photos ? PHOTO_VIEWS : VIDEO_VIEWS;
+  const base = photos ? '/api/photo-feed' : '/api/feed';
+  const mediaUrl = id => base + '/media/' + encodeURIComponent(id);
+  const noun = photos ? 'фото' : 'видео';
   const view = Object.keys(VIEWS).find(key => VIEWS[key].hash === '#' + section) || 'queue';
   const done = view === 'done';
   const $ = selector => root.querySelector(selector);
@@ -35,27 +45,27 @@ export function mountFeed(root, { section, api, h, ico, upload, useSource, notic
       <input type="search" class="source-search" aria-label="Поиск исходников" placeholder="Поиск по названию">
       ` : `
       <div class="pagehead">
-        <h1>Видеолента</h1>
-        <button class="primary" type="button" data-feed-upload>${ico('plus', 16)}Добавить видео</button>
+        <h1>${photos ? 'Фотолента' : 'Видеолента'}</h1>
+        <button class="primary" type="button" data-feed-upload>${ico('plus', 16)}Добавить ${noun}</button>
       </div>
-      <nav class="feed-tabs" aria-label="Разделы видеоленты">
+      <nav class="feed-tabs" aria-label="Разделы ${photos ? 'фотоленты' : 'видеоленты'}">
         ${Object.entries(VIEWS).map(([id, tab]) => `<a href="${tab.hash}" ${id === view ? 'aria-current="page"' : ''}>
           ${tab.label} <span data-count="${id}" hidden></span></a>`).join('')}
       </nav>`}
       <p class="feed-counts" role="status"></p>
     </div>
     <div class="feed-empty">
-      ${ico(view === 'approve' ? 'heart' : 'reels', 36)}
-      <p class="feed-message" role="status">Загружаем видео…</p>
+      ${ico(photos ? 'photo' : view === 'approve' ? 'heart' : 'reels', 36)}
+      <p class="feed-message" role="status">Загружаем ${noun}…</p>
       <button class="secondary feed-retry" type="button" hidden>Повторить</button>
     </div>
     <article class="feed-card" hidden>
       <div class="feed-screen"></div>
       <div class="feed-top">
         <div class="feed-step">
-          <button data-prev aria-label="Предыдущее видео">${ico('up', 19)}</button>
+          <button data-prev aria-label="Предыдущее ${noun}">${ico('up', 19)}</button>
           <span class="feed-position"></span>
-          <button data-next aria-label="Следующее видео">${ico('down', 19)}</button>
+          <button data-next aria-label="Следующее ${noun}">${ico('down', 19)}</button>
         </div>
         <button data-mute aria-label="Включить звук">${ico('mute', 20)}</button>
         <button data-expand aria-label="На весь экран">${ico('expand', 20)}</button>
@@ -83,8 +93,8 @@ export function mountFeed(root, { section, api, h, ico, upload, useSource, notic
       </div>
     </article>
     <div class="feed-queue" hidden>
-      <ul class="feed-list" aria-label="Видео в разделе"></ul>
-      ${done ? '' : '<p class="feed-swipe">← Дизлайк · Лайк →<br>↑ ↓ Сменить видео</p>'}
+      <ul class="feed-list" aria-label="${photos ? 'Фото' : 'Видео'} в разделе"></ul>
+      ${done ? '' : `<p class="feed-swipe">← Дизлайк · Лайк →<br>↑ ↓ Сменить ${noun}</p>`}
     </div>`;
 
   const card = $('.feed-card');
@@ -100,6 +110,13 @@ export function mountFeed(root, { section, api, h, ico, upload, useSource, notic
   const play = $('.feed-play');
   const stamp = $('.feed-stamp');
 
+  if (photos) {
+    for (const control of [play, $('.feed-time'), $('[data-mute]')]) control.hidden = true;
+    if (view === 'accepted') {
+      $('.feed-tools').insertAdjacentHTML('beforeend','<a class="secondary" data-original download>Скачать оригинал</a>');
+    }
+  }
+
   function updateTime(player) {
     const duration = Number.isFinite(player.duration) ? player.duration : 0;
     seek.disabled = !duration;
@@ -112,6 +129,20 @@ export function mountFeed(root, { section, api, h, ico, upload, useSource, notic
   }
 
   function showPlayer(current, autoplay, direction) {
+    if (photos) {
+      const image = new Image();
+      image.alt = current.title;
+      image.draggable = false;
+      image.onerror = () => { if (image.isConnected) notice('Не удалось открыть фото.'); };
+      image.src = mediaUrl(current.id);
+      screen.replaceChildren(image);
+      const link = $('[data-original]');
+      if (link) {
+        link.href = image.src;
+        link.download = current.title.replace(/\.(png|jpe?g|webp)$/i,'') + current.suffix;
+      }
+      return;
+    }
     const player = document.createElement('video');
     player.playsInline = true;
     player.loop = true;
@@ -149,11 +180,11 @@ export function mountFeed(root, { section, api, h, ico, upload, useSource, notic
         : video.vote === 'like' ? 'Лайк' : video.vote === 'dislike' ? 'Дизлайк'
         : video.watched ? 'Без оценки' : 'Новое';
       return `<li><button type="button" data-select="${h(video.id)}" ${video.id === selection ? 'aria-current="true"' : ''}>
-        <span class="video-preview" data-video-preview="${mediaUrl(video.id)}" aria-hidden="true">
+        ${photos ? `<span class="video-preview"><img class="video-preview-image" loading="lazy" src="${mediaUrl(video.id)}" alt=""></span>` : `<span class="video-preview" data-video-preview="${mediaUrl(video.id)}" aria-hidden="true">
           ${ico('reels', 18)}<img class="video-preview-image" alt="" hidden>
-        </span>
+        </span>`}
         <span><strong>${h(video.title)}</strong><small>${h(video.mine ? 'Вы' : video.author)} · ${status}</small></span>
-        ${video.id === selection ? ico('play', 18) : ''}
+        ${video.id === selection ? ico(photos ? 'photo' : 'play', 18) : ''}
       </button></li>`;
     }).join('');
     if (markup === listMarkup) return;
@@ -165,7 +196,7 @@ export function mountFeed(root, { section, api, h, ico, upload, useSource, notic
     const bounds = queue.getBoundingClientRect();
     if (row.top < bounds.top) queue.scrollTop += row.top - bounds.top;
     if (row.bottom > bounds.bottom) queue.scrollTop += row.bottom - bounds.bottom;
-    syncVideoPreviews();
+    if (!photos) syncVideoPreviews();
   }
 
   function select(index, autoplay = false, direction = 0) {
@@ -184,7 +215,7 @@ export function mountFeed(root, { section, api, h, ico, upload, useSource, notic
       download.download = current.title.replace(/\.mp4$/i, '') + '.mp4';
       $('[data-use]').onclick = () => useSource(current);
     }
-    $('.feed-byline').textContent = `${current.mine ? 'Ваше видео' : current.author} · ${date.format(new Date(current.createdAt))}`;
+    $('.feed-byline').textContent = `${current.mine ? 'Ваше ' + noun : current.author} · ${date.format(new Date(current.createdAt))}`;
     $('.feed-approved').hidden = !current.approved;
     $('.feed-position').textContent = `${index + 1} / ${list.length}`;
     $('[data-prev]').disabled = index === 0;
@@ -197,6 +228,9 @@ export function mountFeed(root, { section, api, h, ico, upload, useSource, notic
     const active = videos.filter(video => !video.completedAt);
     const groups = {
       queue: active.filter(video => !video.vote),
+      liked: active.filter(v => v.vote === 'like'),
+      disliked: active.filter(v => v.vote === 'dislike'),
+      accepted: active.filter(v => v.approved),
       watched: active.filter(video => video.watched),
       approve: active.filter(video => video.approved),
       done: videos.filter(video => video.completedAt)
@@ -205,7 +239,8 @@ export function mountFeed(root, { section, api, h, ico, upload, useSource, notic
       count.textContent = groups[count.dataset.count].length;
       count.hidden = false;
     }
-    const counts = done ? `Готово · ${groups.done.length}`
+    if ($('[data-original]')) $('[data-original]').hidden = !groups.accepted.length;
+    const counts = photos ? `Всего ${active.length} · Принято ${groups.accepted.length} · Нужно два лайка` : done ? `Готово · ${groups.done.length}`
       : `Новых видео: ${active.length - groups.watched.length} · Без оценки: ${groups.queue.length}`;
     if ($('.feed-counts').textContent !== counts) $('.feed-counts').textContent = counts;
 
@@ -238,7 +273,7 @@ export function mountFeed(root, { section, api, h, ico, upload, useSource, notic
       queue.replaceChildren();
       listMarkup = '';
       message.textContent = done && search.value.trim() ? 'Исходники не найдены'
-        : videos.length || done ? VIEWS[view].empty : 'Добавьте первое видео';
+        : videos.length || done ? VIEWS[view].empty : 'Добавьте первое ' + noun;
       return;
     }
     const index = list.findIndex(video => video.id === selection);
@@ -252,7 +287,7 @@ export function mountFeed(root, { section, api, h, ico, upload, useSource, notic
     if (!root.isConnected) return;
     const pending = ++request;
     try {
-      const result = await call('/api/feed?includeCompleted=1');
+      const result = await call(photos ? base : base + '?includeCompleted=1');
       if (!root.isConnected || pending !== request) return;
       videos = result;
       loaded = true;
@@ -272,7 +307,7 @@ export function mountFeed(root, { section, api, h, ico, upload, useSource, notic
     if (!root.isConnected || recording.has(id) || videos.find(video => video.id === id)?.watched) return;
     recording.add(id);
     try {
-      await call('/api/feed/review', { id });
+      await call(base + '/review', { id });
       await refresh();
     } catch (error) {
       if (root.isConnected && error.status !== 401) notice(error.message);
@@ -301,7 +336,7 @@ export function mountFeed(root, { section, api, h, ico, upload, useSource, notic
     for (const button of buttons) button.disabled = true;
     if (value) showVote(value);
     try {
-      if (value) await call('/api/feed/review', { id, vote: value });
+      if (value) await call(base + '/review', { id, vote: value });
       else {
         await call('/api/feed/completion', { id, completed: !done });
         if (root.isConnected) notice(done ? 'Видео вернулось в Approve' : 'Исходник сохранён в базе знаний');
@@ -329,7 +364,7 @@ export function mountFeed(root, { section, api, h, ico, upload, useSource, notic
 
   function onKey(event) {
     if (card.hidden || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
-    if (event.target !== document.body && !root.contains(event.target) && !event.target.closest('a[href="#feed"]')) return;
+    if (event.target !== document.body && !root.contains(event.target) && !event.target.closest('a[href="#feed"],a[href="#photos"]')) return;
     if (event.target === seek || event.target === search || !['ArrowUp','ArrowDown','ArrowLeft','ArrowRight'].includes(event.key)) return;
     event.preventDefault();
     if (event.repeat || gesture) return;
@@ -372,6 +407,7 @@ export function mountFeed(root, { section, api, h, ico, upload, useSource, notic
   };
 
   function togglePlay() {
+    if (photos) return;
     const player = $('video');
     if (!player.paused) player.pause();
     else player.play().catch(() => { if (player.isConnected) notice('Не удалось запустить видео.'); });

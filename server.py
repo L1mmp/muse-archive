@@ -62,6 +62,8 @@ LIMITS = {
     "/api/admin": 7 * MIB,
     "/api/admin/logs": 256,
     "/api/favorites": 1024,
+    "/api/photo-feed": 23 * MIB,
+    "/api/photo-feed/review": 1024,
     "/api/feed/review": 1024,
     "/api/feed/completion": 1024,
     "/api/feed/use": 1024,
@@ -332,6 +334,7 @@ class Muse:
         self.vault = archive.Vault(vault)
         self.db = accounts.connect(path)
         board.initialize(self.db)
+        self.photos = feed.PhotoFeed(self.db, self.vault.path)
         self.feed = feed.Feed(self.db, self.vault.path)
         self.auth = accounts.Auth(self.db, bool(origin))
         self.admin_dir = path.with_name(path.name + ".admin")
@@ -409,7 +412,7 @@ class Muse:
             require(data.keys() == {"confirm"} and data["confirm"] is True, "Подтвердите обновление архива.")
             check()
             return web.json_response(self.updates.queue(), status=202)
-        if method == "GET" or method == "HEAD" and route.startswith(("/image/", "/api/feed/media/")):
+        if method == "GET" or method == "HEAD" and route.startswith(("/image/", "/api/feed/media/", "/api/photo-feed/media/")):
             return await self.get(req, login, model, check)
         require(method == "POST", "Запрос отклонён.", 403)
         telegram = route == "/api/admin/telegram"
@@ -439,7 +442,7 @@ class Muse:
             raise Problem(
                 503, "Архив обновляется. Повторите сохранение через несколько секунд.", **{"Retry-After": "5"}
             )
-        upload = bool(item or video or meta or telegram or route == "/api/feed/use")
+        upload = bool(item or video or meta or telegram or route in ("/api/feed/use", "/api/photo-feed"))
         if upload and self.updates.uploading:
             raise Problem(503, "Архив обрабатывает другую загрузку. Попробуйте позже.", **{"Retry-After": "5"})
         if upload:
@@ -472,6 +475,10 @@ class Muse:
             return web.json_response(self.vault.catalog(route.endswith("/trash")))
         if route == "/api/tasks":
             return web.json_response(board.tasks(self.db, login))
+        if route == "/api/photo-feed":
+            return web.json_response(self.photos.photos(login))
+        if route.startswith("/api/photo-feed/media/"):
+            return await serve_file(req, self.photos.file(route.removeprefix("/api/photo-feed/media/")))
         if route == "/api/feed":
             return web.json_response(self.feed.videos(login, req.query.get("includeCompleted") == "1"))
         if route.startswith("/api/feed/media/"):
@@ -567,6 +574,12 @@ class Muse:
         if route == "/api/tasks":
             result = board.save_task(self.db, login, data)
             created = data["action"] == "create"
+        elif route == "/api/photo-feed":
+            result = self.photos.upload(login, data)
+            created = changed = not result.get("duplicate")
+        elif route == "/api/photo-feed/review":
+            changed = self.photos.review(login, data)
+            result = {"ok": True}
         elif route == "/api/feed/review":
             changed = self.feed.review(login, data)
             result = {"ok": True}
