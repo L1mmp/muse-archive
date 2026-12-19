@@ -131,6 +131,7 @@
 #gpu-warning:empty {display:none}
 #pod-centers,#pod-volumes { max-height:640px; overflow:auto; padding:2px; scrollbar-width:thin }
 .rp-choice { display:grid; grid-template-columns:17px minmax(0,1fr) auto; gap:10px; align-items:center; padding:12px; text-align:left; background:var(--surface); color:var(--text); border-radius:12px; border:1px solid var(--line) }
+#pod-bundle[hidden] { display:none }
 .rp-choice:hover { border-color:var(--iris) }
 .rp-flag { display:inline-block; width:19px; margin-right:7px; border-radius:2px; vertical-align:-1px }
 .rp-stock { color:var(--cyan); font-size:11px; line-height:1.6; font-weight:600; padding:2px 6px; border-radius:6px; background:color-mix(in srgb,currentColor 8%,transparent) }

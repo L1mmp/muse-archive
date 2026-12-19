@@ -141,6 +141,12 @@ export function planner({root,plan,data,h,ico,call,launch}) {
       <button data-template="ready">С профилем OFM</button><button data-template="comfy">ComfyUI 0.46.0</button>
     </div>
     <div class="rp-template">${logo}<div id="pod-image"></div></div>
+    <div id="pod-graphs" class="rp:grid rp:gap-2">
+      <small id="graph-source"></small>
+      <button id="pod-bundle" class="rp-choice"><span class="rp-radio"></span>
+        <span><b>Открыть оба флоу</b><small>Animator 2.1 + OFM NSFW++ · от 48 ГБ VRAM</small></span>
+      </button>
+    </div>
     <label class="rp-field">Имя пода <input id="pod-name" maxlength="100" required value="${h(plan.name)}" placeholder="Обязательное поле"></label>
     <div class="rp:flex rp:flex-wrap rp:gap-2 rp:justify-between">
       <div class="rp-switch"><button id="gpu-tab">GPU</button><button id="cpu-tab">CPU</button></div>
@@ -189,7 +195,7 @@ export function planner({root,plan,data,h,ico,call,launch}) {
         <div id="pod-config"></div>
         <div class="pod-cost" aria-live="polite"></div>
       </div>
-      <button id="pod-launch" class="primary">${ico('play',16)}Запустить под${live?'':' · демо'}</button>
+      <button id="pod-launch" class="primary">${ico('play',16)}Запустить под${live?' · платно':' · демо'}</button>
       <small>Оплата по фактическому времени. <a class="text-action" target="_blank" rel="noopener noreferrer" href="https://docs.runpod.io/pods/pricing">Тарификация Runpod ↗</a> Reserved от 12 месяцев оформляется через отдел продаж Runpod.</small>
     </div>
   </section>`);
@@ -289,8 +295,21 @@ export function planner({root,plan,data,h,ico,call,launch}) {
     }
   }
 
+  $('#pod-bundle').onclick=()=>{
+    plan.bundle=!plan.bundle;
+    configure(flow);
+  };
+
   function configure(selected,fallback=true) {
-    flow=selected;
+    const pair=selected.pair && plan.template==='ready';
+    if (!pair) plan.bundle=false;
+    const baseMemory=selected.baseMemory||selected.memory;
+    flow={...selected,baseMemory,memory:plan.bundle?48:baseMemory};
+    $('#pod-bundle').hidden=!pair;
+    press('#pod-bundle',!!plan.bundle);
+    $('#graph-source').textContent=plan.bundle?'Две вкладки · активная — '+flow.name:
+      flow.custom||flow.attached?'На под будет передан '+flow.file:
+      'JSON не прикреплён. После запуска добавьте граф через «Загрузить модели».';
     clearSuggestion();
     const available=data.gpus.filter(g=>!reason(g,flow,plan.count));
     gpu=available.find(g=>g.id===plan.gpu);
@@ -309,7 +328,7 @@ export function planner({root,plan,data,h,ico,call,launch}) {
       button.setAttribute('aria-pressed',String(template===button.dataset.template));
     $('#pod-image').innerHTML=`<b>${image.name} · CUDA ${image.cuda}</b><code>${image.image}</code>
       <small>${template==='ready'?'Профиль · '+h(flow.custom?flow.profile||'ComfyUI':flow.id):
-        'Шаблон 4.1.1 без профиля OFM. '+(flow.custom?'JSON будет передан. ':'Загрузите граф вручную. ')+'Модели и ноды установите отдельно.'}</small>`;
+        'Шаблон 4.1.1 без профиля OFM. Модели и ноды установите отдельно.'}</small>`;
     press('#cpu-tab',cpu);
     press('#gpu-tab',!cpu);
     press('#gpu-all',all);
@@ -415,6 +434,7 @@ export function planner({root,plan,data,h,ico,call,launch}) {
     $('#gpu-count').textContent=count+' GPU';
     auto.disabled=loading;
     memory.readOnly=budget.readOnly=loading;
+    $('#pod-bundle').disabled=loading;
     $('#gpu-less').disabled=loading||cpu||count<=1;
     $('#gpu-more').disabled=loading||cpu||!gpu||count>=(gpu?.max||1);
     $('#pod-launch').disabled=loading||!!error||!!data.error;
@@ -436,6 +456,7 @@ export function planner({root,plan,data,h,ico,call,launch}) {
       <strong>${money(total*(minutes||60)/60)}</strong>`;
     $('#pod-launch').onclick=()=>launch({gpu,image,volume,total,
       plan:{gpu:gpu.id,workflow:flow.id,rate:gpu.rate,minutes:minutes||null,
+        attach:!!flow.attached,bundle:!!plan.bundle,
         name:plan.name.trim(),template,count,disk:plan.disk,diskPrice:diskPrice??undefined,center,volume:plan.volume}});
   }
 

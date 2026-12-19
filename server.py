@@ -569,7 +569,7 @@ class Muse:
         check()
         if route == "/api/admin/runpod":
             result = await self.runpod.handle(data, check, login)
-            return web.json_response(result)
+            return web.json_response(result, headers={"Cache-Control": "no-store"})
         if route == "/api/admin/logs":
             report_telegram_failure(self.admin_store, data)
             return web.json_response({"ok": True})

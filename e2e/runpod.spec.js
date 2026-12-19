@@ -247,3 +247,26 @@ test('Inline library stores a workflow, escapes text and supports editing and de
   await page.locator('#flow-delete').click();
   await expect(page.locator('[data-workflow]')).toHaveCount(3);
 });
+
+test('Two OFM tabs use transferred names and activate the selected graph',async ({page})=>{
+  const pod={id:'mocknew',name:'Live',status:'RUNNING',comfy:true,editor:'ready',workflow:'ofm_nsfw',
+    transfer:'done',preload:['animator_v21','ofm_nsfw'],preloadAt:12345};
+  const requests=[];
+  await page.route('**/api/admin/runpod',route=>{
+    const data=route.request().postDataJSON();
+    requests.push(data);
+    const results={state:{connection:'mock',gpus:[{gpu:'A40',id:'a40',memory:48,rate:.59}],pods:[]},
+      library:{flows:[],bundled:pod.preload},create:pod,startup:pod};
+    return route.fulfill({json:results[data.action]});
+  });
+  await open(page);
+  await page.getByRole('button',{name:/OFM NSFW/}).first().click();
+  await page.locator('#pod-bundle').click();
+  await expect(page.locator('#gpu-min')).toContainText('48 ГБ');
+  await page.locator('#pod-launch').click();
+  await expect(page.getByRole('dialog')).toContainText('animator_v21_OFM.json, ofm_nsfw_OFM.json');
+  await page.getByRole('button',{name:'Создать платный под'}).click();
+  await expect(page.locator('.pod-session a')).toHaveAttribute('href',
+    'https://mocknew-8188.proxy.runpod.net/?wfs=animator_v21,ofm_nsfw&active=1&_t=12345');
+  expect(requests.find(r=>r.action==='create')).toMatchObject({workflow:'ofm_nsfw',bundle:true,attach:true});
+});

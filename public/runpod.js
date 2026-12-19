@@ -61,6 +61,15 @@ export function createRunpod({api,h,ico,panel,dialog,notice}) {
 
   const checking = new Set();
 
+  function editorUrl(p) {
+    if (!data.connection) return '#admin/runpod';
+    const base=`https://${p.id}-8188.proxy.runpod.net/`;
+    if (p.transfer!=='done'||!p.preload?.length) return base;
+    const ids=p.preload.map(id=>encodeURIComponent(id));
+    const active=Math.max(0,p.preload.indexOf(p.workflow));
+    return base+`?wfs=${ids.join(',')}&active=${active}&_t=${p.preloadAt}`;
+  }
+
   function reset() {
     clearInterval(ticker);
     clearInterval(polling);
@@ -99,7 +108,7 @@ export function createRunpod({api,h,ico,panel,dialog,notice}) {
     try {
       const [result,library] = await Promise.all([call('state',{catalog,template:plan.template,count:plan.count}),catalog && call('library')]);
       if (target !== root || !root.isConnected) return;
-      if (library) setFlows(library.flows,flow.id);
+      if (library) setFlows(library.flows,flow.id,library.bundled);
       if (data && result.connection!==data.connection) {
         if ($('.flow-form')) {
           $('#pod-error').textContent = 'Общее подключение изменилось. Обновите список после сохранения флоу.';
@@ -231,8 +240,10 @@ export function createRunpod({api,h,ico,panel,dialog,notice}) {
     });
   }
 
-  function setFlows(list,id) {
-    flows = [...defaults,...list.map(w=>({...w,custom:true}))];
+  function setFlows(list,id,bundled=[]) {
+    const pair=['animator_v21','ofm_nsfw'].every(key=>bundled.includes(key));
+    flows = [...defaults.map(w=>({...w,attached:bundled.includes(w.id),pair:pair&&bundled.includes(w.id)})),
+      ...list.map(w=>({...w,custom:true}))];
     flow = flows.find(w=>w.id===id) || flows[0];
   }
 
@@ -240,7 +251,7 @@ export function createRunpod({api,h,ico,panel,dialog,notice}) {
     const target = root;
     const result = await call(action,payload);
     if (!target.isConnected || root!==target) return;
-    setFlows(result.flows,result.id);
+    setFlows(result.flows,result.id,result.bundled);
     render();
     $('#flow-details').scrollIntoView({block:'center'});
     notice(action==='deleteFlow'?'Флоу удалён':'Флоу сохранён в библиотеке');
@@ -293,6 +304,8 @@ export function createRunpod({api,h,ico,panel,dialog,notice}) {
   function launch({gpu,image,volume,total,plan}) {
     if (busy || data.error) return;
     const {name,count,disk,minutes,center}=plan;
+    const files=plan.bundle?['animator_v21_OFM.json','ofm_nsfw_OFM.json']:
+      flow.custom||plan.attach?[flow.file]:[];
     if (!data.connection) {
       const now = Date.now();
       data.pods.unshift({id:'demo-'+(data.pods.length+1),name,workflow:flow.id,
@@ -300,7 +313,7 @@ export function createRunpod({api,h,ico,panel,dialog,notice}) {
         stopAt:minutes ? new Date(now+minutes*60000).toISOString():null,
         canStop:true,comfy:true,disk,cloud:'SECURE',region:center||gpu.centers[0].id,
         image:image.image,cuda:image.cuda,volume:volume?.name,
-        transfer:flow.custom?'waiting':null,filename:flow.file});
+        transfer:files.length?'waiting':null,filename:files.join(', ')});
       showNew();
       return;
     }
@@ -308,9 +321,9 @@ export function createRunpod({api,h,ico,panel,dialog,notice}) {
     form('Подтвердите платный запуск',`<p><b>${h(name)} · ${count} × ${h(gpu.gpu)} · ≈ ${money(total)}/ч</b></p>
       <p>${h(center||'Любой регион')} · временный диск ${disk} ГБ. ${volume?'Сетевой диск '+h(volume.name)+' в /workspace оплачивается отдельно. Под получит доступ к его файлам.':'Без сетевого диска.'}</p>
       <p>${minutes?'Автовыключение через '+minutes+' мин. Оценка '+money(total*minutes/60)+'.':'Без ограничения времени. Выключите под вручную, иначе списания продолжатся.'}</p>
-      <p>${h(flow.name)} · ${h(image.image)} · CUDA ${image.cuda}+. ${plan.template==='ready'?'Сторонний образ с профилем '+h(flow.custom?flow.profile||'ComfyUI':flow.id):'Без профиля OFM. '+(flow.custom?'':'Граф нужно загрузить вручную. ')+'Установите нужные модели и ноды.'}</p>
-      ${flow.custom?'<p>Ваш JSON будет передан на этот под после его запуска.</p>':''}
-      <p>Порт ComfyUI 8188 будет публичным. Не передавайте ключи и личные данные через открытый редактор.</p>`,
+      <p>${h(flow.name)} · ${h(image.image)} · CUDA ${image.cuda}+. ${plan.template==='ready'?'Сторонний образ с профилем '+h(plan.bundle?'animator_v21 + ofm_nsfw':flow.custom?flow.profile||'ComfyUI':flow.id):'Без профиля OFM. Установите нужные модели и ноды.'}</p>
+      <p>${files.length?'На под будут переданы файлы · '+h(files.join(', ')):'JSON не прикреплён. После запуска добавьте граф вручную.'}</p>
+      <p>${plan.template==='comfy'?'Muse создаст пароль ComfyUI. Скопируйте его из карточки сеанса.':'Порт ComfyUI 8188 будет публичным. Не передавайте ключи и личные данные через открытый редактор.'}</p>`,
     'Создать платный под', async el=>{
       el.querySelector('[role=alert]').innerHTML=startupView({status:'REQUESTED'});
       if (pendingLaunch?.signature !== signature) pendingLaunch = {signature,id:crypto.randomUUID()};
@@ -362,17 +375,20 @@ export function createRunpod({api,h,ico,panel,dialog,notice}) {
       ['Выделение GPU',p.status==='STARTING'||running],
       ['Контейнер',running],
       ['Проверка ComfyUI',ready],
-      ['Ссылка',ready]
+      ['Ссылка',ready&&p.transfer!=='waiting']
     ];
     const done=steps.filter(step=>step[1]).length;
     const message=failed?'Runpod сообщил об ошибке запуска':p.checkFailed?'Статус недоступен. Повторяем проверку…':
       restricted?'Доступ к ComfyUI ограничен. Проверьте авторизацию.':
       ['Проверяем тариф и создаём под…','Ожидаем выделения GPU…','Запускаем контейнер…',
-        'Ждём ответа ComfyUI на порту 8188…','Готовим ссылку…','ComfyUI готов к работе'][done];
+        'Ждём ответа ComfyUI на порту 8188…','ComfyUI отвечает. Передаём граф…','ComfyUI готов к работе'][done];
     const transfer=p.transfer==='done'?'Граф добавлен в Workflows · '+h(p.filename):
       p.transfer==='waiting'?'Ожидаем передачи графа в Workflows…':
       p.transfer==='error'?'Не удалось передать JSON. Добавьте граф через «Загрузить модели».':'';
-    return `<section class="rp-startup rp:grid rp:gap-3" data-stage="${failed?'error':ready?'ready':restricted?'restricted':'pending'}">
+    const models={waiting:'OFM скачивает модели. Редактор может перезапуститься.',
+      done:'Установка моделей OFM завершена.',error:'Установка OFM завершилась ошибкой. Проверьте /workspace/install.log.',
+      unknown:'Не удалось проверить установку OFM. Проверьте /workspace/install.log.'};
+    return `<section class="rp-startup rp:grid rp:gap-3" data-stage="${failed?'error':done===5?'ready':restricted?'restricted':'pending'}">
       <div class="rp:flex rp:items-center rp:justify-between rp:gap-2">
         <b role="status">${message}</b><span>${failed?'Ошибка':done+' / '+steps.length}</span>
       </div>
@@ -382,6 +398,7 @@ export function createRunpod({api,h,ico,panel,dialog,notice}) {
         return `<li data-step="${state}" ${current?'aria-current="step"':''}>
           <span aria-hidden="true">${complete?'✓':state==='failed'?'!':i+1}</span>${title}</li>`;
       }).join('')}</ol>
+      ${models[p.models]&&!failed?`<small data-models-state="${h(p.models)}">${models[p.models]}</small>`:''}
       ${transfer&&!failed?`<small data-transfer="${h(p.transfer)}">${transfer}</small>`:''}
     </section>`;
   }
@@ -417,8 +434,8 @@ export function createRunpod({api,h,ico,panel,dialog,notice}) {
     const rows = [...data.pods].sort((a,b)=>Number(active(b))-Number(active(a)));
     target.innerHTML = rows.map((p,i)=>{
       const w = flows.find(f=>f.id===p.workflow);
-      const url = data.connection ? 'https://'+p.id+'-8188.proxy.runpod.net/' : '#admin/runpod';
-      const ready=p.status==='RUNNING'&&p.editor==='ready';
+      const url = editorUrl(p);
+      const ready=p.status==='RUNNING'&&p.editor==='ready'&&p.transfer!=='waiting';
       const manual=p.status==='RUNNING'&&!ready&&(p.editor==='restricted'||p.checkFailed||Date.now()-Date.parse(p.startedAt)>90000);
       const fields = [['ID',p.id],['Профиль',w?.name || 'Другой'],['Облако',p.cloud],['Дата-центр',p.region],
         ['Запуск',date(p.startedAt)],['Автовыключение',p.stopAt?date(p.stopAt):'Нет'],
@@ -435,10 +452,13 @@ export function createRunpod({api,h,ico,panel,dialog,notice}) {
         <div class="admin-line">
         ${p.comfy&&(ready||manual)?`<a class="${ready?'primary':'secondary'}" href="${h(url)}" ${data.connection?'target="_blank" rel="noopener noreferrer"':''}>${ready?'ComfyUI':'Проверить ссылку вручную'} ${ico('arrow',15)}</a>`:''}
         ${ready&&data.connection?'<button class="secondary" data-copy-link>Копировать ссылку</button>':''}
+        ${p.hasPassword&&active(p)?'<button class="secondary" data-password>Скопировать пароль ComfyUI</button>':''}
         ${p.comfy&&active(p)?`<button class="secondary" data-models ${p.status!=='RUNNING'?'disabled':''}>Загрузить модели</button>`:''}
         ${w?`<button class="secondary" data-guide>Инструкция</button>`:''}
         ${p.canStop?'<button class="secondary" data-stop>Выключить</button>':''}
         </div>
+        ${p.hasPassword&&active(p)?'<small>Вход в ComfyUI · логин muse и пароль этой сессии из кнопки выше.</small>':''}
+        ${ready&&p.preload?.length?'<small>Ссылка откроет графы OFM заново. Сохраните изменения перед повторным открытием.</small>':''}
         ${ready&&data.connection&&!p.transfer?'<small>Если граф отсутствует, добавьте его через «Загрузить модели».</small>':''}
       </article>`;
     }).join('');
@@ -454,6 +474,15 @@ export function createRunpod({api,h,ico,panel,dialog,notice}) {
         $('#flow-details').scrollIntoView({block:'center'});
       });
       bind('[data-models]',()=>models(p,w));
+      bind('[data-password]',async()=>{
+        try {
+          const result=await call('editorPassword',{id:p.id});
+          await navigator.clipboard.writeText(result.password);
+          notice('Пароль скопирован. Введите логин muse и вставьте пароль.');
+        } catch {
+          notice('Откройте настройки пода в Runpod и скопируйте COMFYUI_PASSWORD.');
+        }
+      });
       bind('[data-copy-link]',async()=>{
         try {
           await navigator.clipboard.writeText(card.querySelector('a').href);
@@ -500,7 +529,7 @@ export function createRunpod({api,h,ico,panel,dialog,notice}) {
     const running = data.pods.filter(active);
     if (data.connection && !data.error && !document.hidden && !busy) {
       for (const p of running) {
-        const delay=p.editor==='ready'&&p.transfer!=='waiting'?30000:6000;
+        const delay=p.editor==='ready'&&p.transfer!=='waiting'&&p.models!=='waiting'?30000:6000;
         if (p.comfy && !checking.has(p.id) && now-(p.checkedAt||0)>=delay) checkStartup(p);
       }
     }

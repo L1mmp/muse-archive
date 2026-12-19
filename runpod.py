@@ -3,6 +3,9 @@ import asyncio
 import base64
 import json
 import math
+import os
+from pathlib import Path
+import secrets
 import re
 import time
 import zlib
@@ -14,6 +17,7 @@ from common import ROOT, Problem, require, timestamp, uid
 
 IMAGE = "jkhlk/comfyui-ready@sha256:0a90793be6dd28c730e97d1a6c2bd77f2a331ddf64a84c24a7c78b900cf6d456"
 WORKFLOWS = {"animator_v21": 48, "animator_v25": 48, "ofm_nsfw": 24}
+GRAPH_FILES = {"animator_v21": "animator_v21_OFM.json", "ofm_nsfw": "ofm_nsfw_OFM.json"}
 TEMPLATES = {
     "ready": (IMAGE, "12.8"),
     "comfy": ("runpod/comfyui:4.1.1-comfyuiv0.46.0-cuda13.2", "13.2"),
@@ -74,6 +78,20 @@ def encode_graph(graph):
     encoded = base64.b64encode(zlib.compress(json.dumps(graph, ensure_ascii=False).encode())).decode()
     require(len(encoded) <= 800000, "Граф слишком большой.")
     return encoded
+
+
+def bundled_graphs():
+    directory = os.getenv("MUSE_RUNPOD_WORKFLOWS")
+    result = {}
+    if directory:
+        for ident, name in GRAPH_FILES.items():
+            path = Path(directory) / name
+            try:
+                if not path.is_symlink() and path.is_file() and path.stat().st_size <= 1500000:
+                    result[ident] = encode_graph(json.loads(path.read_text(encoding="utf-8-sig")))
+            except (OSError, ValueError, RecursionError, Problem):
+                continue
+    return result
 
 
 class Library:
@@ -148,13 +166,14 @@ def pod_info(pod):
     }
 
 
-async def comfy_status(ident):
+async def comfy_status(ident, password=None):
     # Only pod_info-validated IDs from Runpod may form a proxy hostname.
     # This request must never carry a provider key or follow a redirect.
     url = f"https://{ident}-8188.proxy.runpod.net/system_stats"
+    options = {"headers": {"Authorization": "Bearer " + password}} if password else {}
     try:
         async with provider_session(4) as http:
-            async with http.get(url, allow_redirects=False) as response:
+            async with http.get(url, allow_redirects=False, **options) as response:
                 if response.status in (401, 403):
                     return "restricted"
                 if response.status != 200 or response.content_type != "application/json":
@@ -222,6 +241,8 @@ class Client:
         self.jobs = {}
         self.last_create = None
         self.transfers = {}
+        self.editor_passwords = {}
+        self.install_checks = {}
         self.tasks = set()
 
     async def call(self, path, payload=None, *, params=None, request_id=None):
@@ -325,10 +346,21 @@ class Client:
                                  include("locations", self.locations()), include("volumes", self.volumes()))
         return result
 
-    async def create(self, data, check, custom):
+    async def create(self, data, check, custom, files):
         flow, minutes = data.get("workflow"), data.get("minutes")
         profile = custom["profile"] if custom else flow
         memory = custom["memory"] if custom else WORKFLOWS[flow]
+        graphs = [(None, custom["graph"])] if custom else []
+        if data.get("bundle"):
+            require(data["bundle"] is True and not custom and flow in GRAPH_FILES
+                    and data.get("template") == "ready" and all(k in files for k in GRAPH_FILES),
+                    "Для двух вкладок нужны оба JSON и шаблон OFM.")
+            graphs = [(k, files[k]) for k in GRAPH_FILES]
+            profile = ",".join(GRAPH_FILES)
+            memory = max(WORKFLOWS[k] for k in GRAPH_FILES)
+        elif data.get("attach"):
+            require(not custom and flow in files, "Файл флоу недоступен. Обновите страницу.")
+            graphs = [(flow, files[flow])]
         require(minutes is None or type(minutes) is int and 1 <= minutes <= 1440)
         nonce = data.get("requestId")
         require(isinstance(nonce, str) and re.fullmatch("[a-f0-9-]{36}", nonce))
@@ -349,6 +381,8 @@ class Client:
             payload = {"name": name.strip(), "image": image, "cloud": "SECURE", "disk": disk,
                        "gpu": {"id": gpu["id"], "count": count, "minCudaVersion": cuda},
                        "ports": ["8188/http"], "env": {"WORKFLOW_ID": profile} if profile and template == "ready" else {}}
+            if template == "comfy":
+                payload["env"]["COMFYUI_PASSWORD"] = secrets.token_urlsafe(24)
             if center is not None:
                 require(any(dc["id"] == center for dc in gpu["centers"]),
                         "В этом дата-центре нет выбранной конфигурации. Обновите список.", 409)
@@ -367,29 +401,37 @@ class Client:
             self.last_create = (nonce, payload)
         check()
         pod = pod_info(await self.call("pods", payload, request_id=nonce))
-        if not custom and payload["image"] != IMAGE:
-            self.transfers[pod["id"]] = {"workflow": flow}
-            pod["workflow"] = flow
-        if custom:
-            ident = pod["id"]
-            if ident not in self.transfers:
-                self.transfers[ident] = {"workflow": flow, "transfer": "waiting"}
-                task = asyncio.create_task(self.install(ident, custom["graph"]))
+        ident = pod["id"]
+        if ident not in self.transfers:
+            state = self.transfers[ident] = {"workflow": flow}
+            if payload["image"] != IMAGE:
+                self.editor_passwords[ident] = payload["env"]["COMFYUI_PASSWORD"]
+                state["hasPassword"] = True
+            elif profile:
+                state["models"] = "waiting"
+            if graphs:
+                state["transfer"] = "waiting"
+                task = asyncio.create_task(self.install(ident, graphs, payload["image"] == IMAGE))
                 self.tasks.add(task)
                 task.add_done_callback(self.tasks.discard)
-            pod.update(self.transfers[ident])
+        pod.update(self.transfers[ident])
         return pod
 
-    async def install(self, ident, encoded):
+    async def install(self, ident, graphs, preload):
         state = self.transfers[ident]
-        for _ in range(40):
+        names = []
+        for _ in range(120):
             try:
                 pod = await self.call("pods/" + ident)
                 if pod["status"] in ("ERROR", "TERMINATED", "EXITED"):
                     break
                 if pod["status"] == "RUNNING":
-                    state["filename"] = await self.write_graph(ident, encoded)
-                    state["transfer"] = "done"
+                    while len(names) < len(graphs):
+                        key, encoded = graphs[len(names)]
+                        names.append(await self.write_graph(ident, encoded, key))
+                    state.update(transfer="done", filename=", ".join(names))
+                    if preload:
+                        state.update(preload=[n[:-5] for n in names], preloadAt=int(time.time()))
                     return
             except Problem as error:
                 if error.status == 403:
@@ -403,16 +445,34 @@ class Client:
                 "Не удалось выполнить операцию. Проверьте готовность ComfyUI и права ключа.", 502)
         return result.get("stdout", "").strip()
 
-    async def write_graph(self, ident, encoded):
-        filename = "Muse-" + uid()[:8] + ".json"
+    async def write_graph(self, ident, encoded, key=None):
+        filename = (key or "Muse-" + uid()[:8]) + ".json"
         await self.execute(ident, [
             "import sys,base64,zlib,pathlib; root=pathlib.Path('/workspace/runpod-slim/ComfyUI'); "
             "p=(root if root.is_dir() else pathlib.Path('/workspace/ComfyUI'))/'user/default/workflows'; "
             "assert p.parents[2].is_dir(); "
             "p.mkdir(exist_ok=True,parents=True); "
-            "p.joinpath(sys.argv[1]).open('xb').write(zlib.decompress(base64.b64decode(''.join(sys.argv[2:]))))",
+            "target=p/sys.argv[1]; data=zlib.decompress(base64.b64decode(''.join(sys.argv[2:]))); "
+            "target.open('xb').write(data) if not target.exists() else sys.exit(int(target.read_bytes()!=data))",
             filename, *[encoded[i:i+4000] for i in range(0, len(encoded), 4000)]])
         return filename
+
+    async def model_status(self, ident):
+        state = self.transfers.get(ident, {})
+        if state.get("models") != "waiting" or time.monotonic() < self.install_checks.get(ident, 0):
+            return
+        self.install_checks[ident] = time.monotonic() + 15
+        try:
+            status = await self.execute(ident, [
+                "import os; f=open('/workspace/install.log','rb'); "
+                "f.seek(max(0,os.fstat(f.fileno()).st_size-16384)); text=f.read(); "
+                "print('done' if b'Downloads:' in text and b'0 failed' in text else "
+                "'error' if b'Install aborted:' in text or b'ComfyUI did not start' in text else 'waiting')"])
+            if status in ("done", "error"):
+                state["models"] = status
+        except Problem as error:
+            if error.status == 403:
+                state["models"] = "unknown"
 
     async def upload(self, ident, data, hf_token, check):
         if data["action"] == "graph":
@@ -459,15 +519,25 @@ class Client:
 class Runpod:
     def __init__(self, db):
         self.library = Library(db)
+        self.files = bundled_graphs()
         self.client = None
         self.hf_token = self.hub = None
+
+    def available_graphs(self):
+        graphs = dict(self.files)
+        for row in self.library.list():
+            profile = row["profile"]
+            if (profile not in graphs and row["file"] == GRAPH_FILES.get(profile)
+                    and row["memory"] == WORKFLOWS[profile]):
+                graphs[profile] = self.library.get(row["id"])["graph"]
+        return graphs
 
     async def handle(self, data, check, login):
         action = data.get("action")
         if action in ("saveFlow", "deleteFlow"):
-            return self.library.change(login, data)
+            return dict(self.library.change(login, data), bundled=list(self.available_graphs()))
         if action == "library":
-            return {"flows": self.library.list()}
+            return {"flows": self.library.list(), "bundled": list(self.available_graphs())}
         client = self.client
         if action == "hubConnect":
             token = data.get("key")
@@ -513,6 +583,12 @@ class Runpod:
             check()
             require(self.client is client, "Подключение изменилось.", 409)
 
+        if action == "editorPassword":
+            ident = data.get("id")
+            require(isinstance(ident, str) and ident in client.editor_passwords,
+                    "Пароль недоступен. Откройте настройки пода в Runpod.", 404)
+            return {"password": client.editor_passwords[ident]}
+
         if action == "startup":
             ident = data.get("id")
             require(isinstance(ident, str) and re.fullmatch("[a-zA-Z0-9-]{1,80}", ident))
@@ -520,7 +596,9 @@ class Runpod:
             require(pod["id"] == ident, "Под изменился. Обновите список.", 409)
             current()
             if pod["comfy"] and pod["status"] == "RUNNING":
-                pod["editor"] = await comfy_status(ident)
+                password = client.editor_passwords.get(ident)
+                pod["editor"] = await comfy_status(ident, password) if password else await comfy_status(ident)
+                await client.model_status(ident)
             pod.update(client.transfers.get(ident, {}))
             current()
             return pod
@@ -539,5 +617,5 @@ class Runpod:
                 flow = data.get("workflow")
                 require(isinstance(flow, str))
                 custom = None if flow in WORKFLOWS else self.library.get(flow)
-                return await client.create(data, current, custom)
+                return await client.create(data, current, custom, self.available_graphs())
             return await client.action(data, current, self.hf_token)

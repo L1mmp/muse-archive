@@ -225,8 +225,44 @@ class RunpodTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(payload["mounts"], {"network": [{"volumeId": "vol", "path": "/workspace"}]})
         self.assertEqual(payload["name"], "studio")
         self.assertEqual(payload["disk"], 150)
-        self.assertEqual(payload["env"], {})
+        password = payload["env"]["COMFYUI_PASSWORD"]
+        self.assertGreaterEqual(len(password), 12)
+        self.assertNotIn(password, json.dumps(await self.request("state", **auth)))
+        self.assertEqual((await self.request("editorPassword", id="testpod", **auth))["password"], password)
+        with patch("runpod.comfy_status", return_value="ready") as probe:
+            info = await self.request("startup", id="testpod", **auth)
+            probe.assert_awaited_once_with("testpod", password)
+            self.assertTrue(info["hasPassword"])
+            self.assertNotIn(password, json.dumps(info))
         self.assertEqual(payload["image"], "runpod/comfyui:4.1.1-comfyuiv0.46.0-cuda13.2")
+
+    async def test_two_ofm_tabs_install_before_link(self):
+        graph = {"nodes": [{"type": "Test"}]}
+        with tempfile.TemporaryDirectory() as directory:
+            for name in runpod.GRAPH_FILES.values():
+                (Path(directory) / name).write_text(json.dumps(graph))
+            with patch.dict("os.environ", MUSE_RUNPOD_WORKFLOWS=directory):
+                self.provider.files = runpod.bundled_graphs()
+        self.assertEqual((await self.request("library"))["bundled"], ["animator_v21", "ofm_nsfw"])
+        auth = await self.connect()
+        args = dict(auth, workflow="ofm_nsfw", gpu="L40S", rate=1.09, requestId=uid(), bundle=True, template="ready")
+        with patch.dict(GPU, memory=24), self.assertRaises(Problem):
+            await self.request("create", **args)
+        pod = await self.request("create", **args)
+        self.assertNotIn("preload", pod)
+        self.assertEqual(self.requests[-1][1]["env"]["WORKFLOW_ID"], "animator_v21,ofm_nsfw")
+        await asyncio.gather(*self.provider.client.tasks)
+        commands = [payload["command"] for path, payload, *_ in self.requests if path.endswith("/exec")]
+        self.assertEqual([cmd[3] for cmd in commands], ["animator_v21.json", "ofm_nsfw.json"])
+        for command in commands:
+            compile(command[2], "<pod>", "exec")
+        with patch("runpod.comfy_status", return_value="ready"):
+            info = await self.request("startup", id="testpod", **auth)
+        self.assertEqual(info["preload"], ["animator_v21", "ofm_nsfw"])
+        self.assertEqual(info["workflow"], "ofm_nsfw")
+        self.assertEqual(info["models"], "done")
+        with self.assertRaises(Problem):
+            await self.request("editorPassword", id="testpod", **auth)
 
     async def test_shared_custom_flow_transferred_after_launch(self):
         graph = {"nodes": [{"id": 1, "type": "LoadImage"}]}
