@@ -31,6 +31,25 @@ GPU = {
 
 
 class ConnectionTests(unittest.IsolatedAsyncioTestCase):
+    async def test_comfy_probe_rejects_proxy_pages_and_never_uses_a_key(self):
+        async def chunks(body):
+            yield body
+
+        with patch("aiohttp.ClientSession") as session:
+            get = session.return_value.__aenter__.return_value.get = MagicMock()
+            response = get.return_value.__aenter__.return_value
+            response.content.iter_chunked = MagicMock()
+            for code, mime, body, expected in [
+                (503, "text/html", b"", "waiting"), (403, "text/html", b"", "restricted"),
+                (200, "text/html", b"<html>proxy</html>", "waiting"),
+                (200, "application/json", b"{}", "waiting"),
+                (200, "application/json", b'{"system": {}, "devices": []}', "ready"),
+            ]:
+                response.status, response.content_type = code, mime
+                response.content.iter_chunked.return_value = chunks(body)
+                self.assertEqual(await runpod.comfy_status("testpod"), expected)
+            get.assert_called_with("https://testpod-8188.proxy.runpod.net/system_stats", allow_redirects=False)
+
     async def test_runpod_uses_system_proxy_and_keeps_secret_in_header(self):
         with patch("aiohttp.ClientSession") as session:
             request = session.return_value.__aenter__.return_value.request = MagicMock()
@@ -126,6 +145,22 @@ class RunpodTests(unittest.IsolatedAsyncioTestCase):
     async def connect(self):
         state = await self.request("connect", user="first", key="fake-runpod-key")
         return {"connection": state["connection"], "confirm": True}
+
+    async def test_startup_checks_account_and_editor_separately(self):
+        auth = await self.connect()
+        with patch("runpod.comfy_status", return_value="ready") as probe:
+            with self.assertRaises(Problem):
+                await self.request("startup", id="../bad", **auth)
+            with self.assertRaises(Problem):
+                await self.request("startup", id="testpod", connection="other")
+            with patch.dict(POD, status="STARTING"):
+                starting = await self.request("startup", id="testpod", **auth)
+                self.assertNotIn("editor", starting)
+            probe.assert_not_awaited()
+            ready = await self.request("startup", id="testpod", **auth)
+            probe.assert_awaited_once_with("testpod")
+            self.assertEqual(ready["editor"], "ready")
+            self.assertNotIn("test-secret", json.dumps(ready))
 
     async def test_shared_key_and_safe_projection(self):
         auth = await self.connect()

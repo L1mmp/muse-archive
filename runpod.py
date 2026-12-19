@@ -148,6 +148,31 @@ def pod_info(pod):
     }
 
 
+async def comfy_status(ident):
+    # Only pod_info-validated IDs from Runpod may form a proxy hostname.
+    # This request must never carry a provider key or follow a redirect.
+    url = f"https://{ident}-8188.proxy.runpod.net/system_stats"
+    try:
+        async with provider_session(4) as http:
+            async with http.get(url, allow_redirects=False) as response:
+                if response.status in (401, 403):
+                    return "restricted"
+                if response.status != 200 or response.content_type != "application/json":
+                    return "waiting"
+                body = bytearray()
+                async for chunk in response.content.iter_chunked(8192):
+                    body.extend(chunk)
+                    if len(body) > 65536:
+                        return "waiting"
+                stats = json.loads(body)
+                if (isinstance(stats, dict) and isinstance(stats.get("system"), dict)
+                        and isinstance(stats.get("devices"), list)):
+                    return "ready"
+    except (aiohttp.ClientError, TimeoutError, ValueError, RecursionError):
+        pass
+    return "waiting"
+
+
 def hub_file(value):
     require(isinstance(value, str) and len(value) <= 1024)
     try:
@@ -487,6 +512,18 @@ class Runpod:
         def current():
             check()
             require(self.client is client, "Подключение изменилось.", 409)
+
+        if action == "startup":
+            ident = data.get("id")
+            require(isinstance(ident, str) and re.fullmatch("[a-zA-Z0-9-]{1,80}", ident))
+            pod = pod_info(await client.call("pods/" + ident))
+            require(pod["id"] == ident, "Под изменился. Обновите список.", 409)
+            current()
+            if pod["comfy"] and pod["status"] == "RUNNING":
+                pod["editor"] = await comfy_status(ident)
+            pod.update(client.transfers.get(ident, {}))
+            current()
+            return pod
 
         if action in ("catalog", "cpus"):
             result = ({"cpus": await client.cpus()} if action == "cpus" else

@@ -59,6 +59,8 @@ export function createRunpod({api,h,ico,panel,dialog,notice}) {
   const call = (action, options={}) => api('/api/admin/runpod',
     {action,connection:data?.connection ?? undefined,...options}, {useModel:false});
 
+  const checking = new Set();
+
   function reset() {
     clearInterval(ticker);
     clearInterval(polling);
@@ -113,6 +115,14 @@ export function createRunpod({api,h,ico,panel,dialog,notice}) {
       }
       if (result.connection) {
         const previous = data?.connection===result.connection ? data : {pods:[],gpus:[]};
+        for (const p of result.pods||[]) {
+          const prior=previous.pods.find(old=>old.id===p.id && old.startedAt===p.startedAt);
+          if (prior && p.status==='RUNNING' && p.comfy) {
+            p.editor=prior.editor;
+            p.checkedAt=prior.checkedAt;
+            p.checkFailed=prior.checkFailed;
+          }
+        }
         data = Object.assign(previous,result,{error:result.error,billingError:result.billingError});
         if (!result.error) {
           updated = Date.now();
@@ -286,10 +296,11 @@ export function createRunpod({api,h,ico,panel,dialog,notice}) {
     if (!data.connection) {
       const now = Date.now();
       data.pods.unshift({id:'demo-'+(data.pods.length+1),name,workflow:flow.id,
-        status:'RUNNING',gpu:gpu.gpu,count,rate:total,startedAt:new Date(now).toISOString(),
+        status:'PROVISIONING',gpu:gpu.gpu,count,rate:total,startedAt:new Date(now).toISOString(),
         stopAt:minutes ? new Date(now+minutes*60000).toISOString():null,
         canStop:true,comfy:true,disk,cloud:'SECURE',region:center||gpu.centers[0].id,
-        image:image.image,cuda:image.cuda,volume:volume?.name});
+        image:image.image,cuda:image.cuda,volume:volume?.name,
+        transfer:flow.custom?'waiting':null,filename:flow.file});
       showNew();
       return;
     }
@@ -300,7 +311,8 @@ export function createRunpod({api,h,ico,panel,dialog,notice}) {
       <p>${h(flow.name)} · ${h(image.image)} · CUDA ${image.cuda}+. ${plan.template==='ready'?'Сторонний образ с профилем '+h(flow.custom?flow.profile||'ComfyUI':flow.id):'Без профиля OFM. '+(flow.custom?'':'Граф нужно загрузить вручную. ')+'Установите нужные модели и ноды.'}</p>
       ${flow.custom?'<p>Ваш JSON будет передан на этот под после его запуска.</p>':''}
       <p>Порт ComfyUI 8188 будет публичным. Не передавайте ключи и личные данные через открытый редактор.</p>`,
-    'Создать платный под', async ()=>{
+    'Создать платный под', async el=>{
+      el.querySelector('[role=alert]').innerHTML=startupView({status:'REQUESTED'});
       if (pendingLaunch?.signature !== signature) pendingLaunch = {signature,id:crypto.randomUUID()};
       const p = await call('create',{...plan,requestId:pendingLaunch.id,confirm:true});
       pendingLaunch = null;
@@ -339,6 +351,60 @@ export function createRunpod({api,h,ico,panel,dialog,notice}) {
     });
   }
 
+  function startupView(p) {
+    if (p.status==='EXITED' || p.status==='TERMINATED') return '';
+    const running=p.status==='RUNNING';
+    const ready=running && p.editor==='ready';
+    const failed=p.status==='ERROR';
+    const restricted=running && p.editor==='restricted';
+    const steps=[
+      ['Создание пода',p.status!=='REQUESTED'],
+      ['Выделение GPU',p.status==='STARTING'||running],
+      ['Контейнер',running],
+      ['Проверка ComfyUI',ready],
+      ['Ссылка',ready]
+    ];
+    const done=steps.filter(step=>step[1]).length;
+    const message=failed?'Runpod сообщил об ошибке запуска':p.checkFailed?'Статус недоступен. Повторяем проверку…':
+      restricted?'Доступ к ComfyUI ограничен. Проверьте авторизацию.':
+      ['Проверяем тариф и создаём под…','Ожидаем выделения GPU…','Запускаем контейнер…',
+        'Ждём ответа ComfyUI на порту 8188…','Готовим ссылку…','ComfyUI готов к работе'][done];
+    const transfer=p.transfer==='done'?'Граф добавлен в Workflows · '+h(p.filename):
+      p.transfer==='waiting'?'Ожидаем передачи графа в Workflows…':
+      p.transfer==='error'?'Не удалось передать JSON. Добавьте граф через «Загрузить модели».':'';
+    return `<section class="rp-startup rp:grid rp:gap-3" data-stage="${failed?'error':ready?'ready':restricted?'restricted':'pending'}">
+      <div class="rp:flex rp:items-center rp:justify-between rp:gap-2">
+        <b role="status">${message}</b><span>${failed?'Ошибка':done+' / '+steps.length}</span>
+      </div>
+      <ol>${steps.map(([title,complete],i)=>{
+        const current=i===done;
+        const state=complete?'done':current?(failed||restricted?'failed':'current'):'next';
+        return `<li data-step="${state}" ${current?'aria-current="step"':''}>
+          <span aria-hidden="true">${complete?'✓':state==='failed'?'!':i+1}</span>${title}</li>`;
+      }).join('')}</ol>
+      ${transfer&&!failed?`<small data-transfer="${h(p.transfer)}">${transfer}</small>`:''}
+    </section>`;
+  }
+
+  async function checkStartup(p) {
+    const target=root;
+    const connection=data.connection;
+    checking.add(p.id);
+    try {
+      const result=await call('startup',{id:p.id});
+      if (target!==root || !target.isConnected || data?.connection!==connection ||
+          !data.pods.includes(p) || !active(p) || result.id!==p.id) return;
+      Object.assign(p,{editor:null,checkFailed:false},result);
+    } catch {
+      p.checkFailed=true;
+      p.editor=null;
+    } finally {
+      checking.delete(p.id);
+      p.checkedAt=Date.now();
+      if (target===root && target.isConnected && data?.pods.includes(p)) {renderSessions();tick();}
+    }
+  }
+
   function renderSessions() {
     const files = $('#pod-files');
     if (!files.hidden && !data.pods.some(p=>p.id===files.dataset.id && active(p))) {
@@ -352,6 +418,8 @@ export function createRunpod({api,h,ico,panel,dialog,notice}) {
     target.innerHTML = rows.map((p,i)=>{
       const w = flows.find(f=>f.id===p.workflow);
       const url = data.connection ? 'https://'+p.id+'-8188.proxy.runpod.net/' : '#admin/runpod';
+      const ready=p.status==='RUNNING'&&p.editor==='ready';
+      const manual=p.status==='RUNNING'&&!ready&&(p.editor==='restricted'||p.checkFailed||Date.now()-Date.parse(p.startedAt)>90000);
       const fields = [['ID',p.id],['Профиль',w?.name || 'Другой'],['Облако',p.cloud],['Дата-центр',p.region],
         ['Запуск',date(p.startedAt)],['Автовыключение',p.stopAt?date(p.stopAt):'Нет'],
         ['Диск',p.disk? p.disk+' ГБ':'—'],['Сетевой диск',p.volume],['CUDA',p.cuda],['Образ',p.image]];
@@ -359,18 +427,19 @@ export function createRunpod({api,h,ico,panel,dialog,notice}) {
         <div class="admin-line pod-heading"><strong>${h(p.name)}</strong>
           <span class="${active(p)?'admin-on':''}">${h(states[p.status]||p.status)}</span></div>
         <div class="admin-line pod-runtime"><span>${p.count>1?h(p.count)+' × ':''}${h(p.gpu||'CPU')}</span>
-          <span>${money(hourly(p))}/ч</span>${active(p)?'<span>Работает <b data-clock></b></span>':''}
+          <span>${money(hourly(p))}/ч</span>${active(p)?'<span>Сеанс <b data-clock></b></span>':''}
           ${p.stopAt&&active(p)?'<span>До выключения <b data-remaining></b></span>':''}</div>
+        ${p.comfy||p.status==='ERROR'?startupView(p):''}
         <details data-id="${h(p.id)}" ${opened.has(p.id)?'open':''}><summary>Подробнее о поде</summary>
           <dl>${fields.map(([name,value])=>`<div><dt>${name}</dt><dd>${h(value||'—')}</dd></div>`).join('')}</dl></details>
         <div class="admin-line">
-        ${p.comfy&&active(p)?`<a class="primary" href="${h(url)}" ${data.connection?'target="_blank" rel="noopener noreferrer"':''}>ComfyUI ${ico('arrow',15)}</a>
-          <button class="secondary" data-models ${p.status!=='RUNNING'?'disabled':''}>Загрузить модели</button>`:''}
+        ${p.comfy&&(ready||manual)?`<a class="${ready?'primary':'secondary'}" href="${h(url)}" ${data.connection?'target="_blank" rel="noopener noreferrer"':''}>${ready?'ComfyUI':'Проверить ссылку вручную'} ${ico('arrow',15)}</a>`:''}
+        ${ready&&data.connection?'<button class="secondary" data-copy-link>Копировать ссылку</button>':''}
+        ${p.comfy&&active(p)?`<button class="secondary" data-models ${p.status!=='RUNNING'?'disabled':''}>Загрузить модели</button>`:''}
         ${w?`<button class="secondary" data-guide>Инструкция</button>`:''}
         ${p.canStop?'<button class="secondary" data-stop>Выключить</button>':''}
         </div>
-        ${p.transfer?`<small>${p.transfer==='done'?'Граф добавлен в Workflows · '+h(p.filename):p.transfer==='waiting'?'Ожидание запуска для передачи графа…':'Не удалось передать JSON. Загрузите граф вручную.'}</small>`:''}
-        ${p.comfy&&active(p)&&data.connection?'<small>Ссылка станет доступна после старта ComfyUI. Если граф отсутствует, добавьте его через «Загрузить модели».</small>':''}
+        ${ready&&data.connection&&!p.transfer?'<small>Если граф отсутствует, добавьте его через «Загрузить модели».</small>':''}
       </article>`;
     }).join('');
     for (const card of target.querySelectorAll('article')) {
@@ -385,6 +454,14 @@ export function createRunpod({api,h,ico,panel,dialog,notice}) {
         $('#flow-details').scrollIntoView({block:'center'});
       });
       bind('[data-models]',()=>models(p,w));
+      bind('[data-copy-link]',async()=>{
+        try {
+          await navigator.clipboard.writeText(card.querySelector('a').href);
+          notice('Ссылка ComfyUI скопирована');
+        } catch {
+          notice('Скопируйте адрес через меню ссылки ComfyUI');
+        }
+      });
       if (!data.connection) bind('a',e=>{
         e.preventDefault();
         panel('ComfyUI · Демо',`<div class="pod-guide"><b>${h(w?.file||p.name)}</b>
@@ -406,11 +483,27 @@ export function createRunpod({api,h,ico,panel,dialog,notice}) {
           p.canStop=false;
           changed=true;
         }
-        balance -= p.rate*((p.ended||now)-Date.parse(p.startedAt))/hour;
+        const elapsed=(p.ended||now)-Date.parse(p.startedAt);
+        if (active(p)) {
+          const status=elapsed<2000?'PROVISIONING':elapsed<4000?'STARTING':'RUNNING';
+          const editor=elapsed>=6000?'ready':'waiting';
+          const transfer=p.transfer&&elapsed>=5000?'done':p.transfer;
+          if (status!==p.status || editor!==p.editor || transfer!==p.transfer) {
+            Object.assign(p,{status,editor,transfer});
+            changed=true;
+          }
+        }
+        balance -= p.rate*elapsed/hour;
       }
     }
     if (changed) renderSessions();
     const running = data.pods.filter(active);
+    if (data.connection && !data.error && !document.hidden && !busy) {
+      for (const p of running) {
+        const delay=p.editor==='ready'&&p.transfer!=='waiting'?30000:6000;
+        if (p.comfy && !checking.has(p.id) && now-(p.checkedAt||0)>=delay) checkStartup(p);
+      }
+    }
     const rate = running.some(p=>!Number.isFinite(p.rate)) ? null : running.reduce((n,p)=>n+hourly(p),0);
     const postpaid = data.billing==='POSTPAID';
     $('#pod-balance').textContent = money(balance);

@@ -103,6 +103,31 @@ const reason = (g,flow,count) => {
   return '';
 };
 
+// Prices and capacity are scoped to this template's CUDA floor and GPU count by the catalog API.
+export function recommendGpu(data,plan,flow,minMemory,maxHourly) {
+  const {count,center,volume}=plan;
+  if (volume && !data.volumes?.some(v=>v.id===volume && v.dataCenter===center))
+    return {error:'Проверьте сетевой диск и его дата-центр.'};
+  const memory=Math.max(flow.memory,minMemory);
+  const disk=diskCost(plan.disk,monthlyDiskPrice(data,center)??undefined);
+  const candidates=[];
+  for (const g of data.gpus) {
+    if (reason(g,flow,count) || g.memory<memory || !Number.isFinite(g.rate) || g.rate<=0) continue;
+    const capacity=center?g.centers?.find(dc=>dc.id===center)?.stock:g.stock;
+    const rank=['LOW','MEDIUM','HIGH'].indexOf(capacity);
+    if (rank<0) continue;
+    candidates.push({gpu:g,rank,hourly:g.rate*count+disk});
+  }
+  candidates.sort((a,b)=>a.hourly-b.hourly || b.rank-a.rank || b.gpu.memory-a.gpu.memory);
+  const best=candidates[0];
+  if (!best) return {error:`Нет доступных карт от ${memory} ГБ${center?' в '+center:''} для этого шаблона и количества GPU.${center?' Попробуйте другой регион.':''}`};
+  if (best.hourly>maxHourly) {
+    const minimum=Math.ceil(best.hourly*100)/100;
+    return {error:`В бюджет не укладывается ни одна карта. Для ${best.gpu.gpu} с диском укажите от ${money(minimum)}/ч.`};
+  }
+  return best;
+}
+
 export function planner({root,plan,data,h,ico,call,launch}) {
   const $ = sel=>root.querySelector(sel);
   const scope = $('#flow-workspace');
@@ -121,6 +146,18 @@ export function planner({root,plan,data,h,ico,call,launch}) {
       <div class="rp-switch"><button id="gpu-tab">GPU</button><button id="cpu-tab">CPU</button></div>
       <div class="rp-switch"><button id="gpu-available">Доступные</button><button id="gpu-all">Все</button></div>
     </div>
+    <section class="rp-match" id="gpu-match">
+      <div class="rp:flex rp:flex-wrap rp:items-center rp:justify-between rp:gap-2">
+        <b>Минимальная цена</b>
+        <button id="gpu-auto"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+          <path d="M10 2l2.7 7.3L20 12l-7.3 2.7L10 22l-2.7-7.3L0 12l7.3-2.7zM20 0l1 3 3 1-3 1-1 3-1-3-3-1 3-1z"/></svg>Подобрать GPU</button>
+      </div>
+      <div class="rp:grid rp:grid-cols-2 rp:gap-2">
+        <label class="rp-field">VRAM на карту, ГБ<input id="gpu-memory" type="number" min="1" step="1"></label>
+        <label class="rp-field">Бюджет пода, $/ч<input id="gpu-budget" type="number" min="0.01" step="0.01" placeholder="Без лимита"></label>
+      </div>
+      <small id="gpu-suggestion" role="status"></small>
+    </section>
     <input type="search" id="gpu-search" aria-label="Поиск GPU" placeholder="Название или объём VRAM">
     <small id="gpu-min"></small>
     <div id="pod-gpu" class="rp:grid rp:grid-cols-2 rp:gap-2" role="group" aria-label="Под и цена за час"></div>
@@ -161,8 +198,35 @@ export function planner({root,plan,data,h,ico,call,launch}) {
   const search = $('#gpu-search');
   const field = $('#pod-name');
   const disk = $('#pod-disk');
+  const memory=$('#gpu-memory');
+  const budget=$('#gpu-budget');
+  const suggestion=$('#gpu-suggestion');
+  const auto=$('#gpu-auto');
+  function clearSuggestion() {
+    memory.placeholder='От '+flow.memory;
+    suggestion.textContent='Подбор по флоу и региону с учётом диска контейнера. Оба поля необязательны.';
+    suggestion.dataset.state='';
+  }
+  function showError(message) {
+    suggestion.textContent=message;
+    suggestion.dataset.state='error';
+  }
+  memory.value=plan.minMemory||'';
+  budget.value=plan.budget||'';
+  memory.oninput=budget.oninput=()=>{
+    plan.minMemory=memory.value;
+    plan.budget=budget.value;
+    clearSuggestion();
+    checkout();
+  };
+  auto.onclick=()=>{
+    if (!disk.validity.valid) return showError('Укажите размер диска контейнера в целых ГБ.');
+    if (!memory.validity.valid) return showError('Укажите целое число ГБ на карту.');
+    if (!budget.validity.valid) return showError('Укажите бюджет от $0,01 с точностью до цента.');
+    reload(plan.template,plan.count,true);
+  };
   field.oninput = ()=>{plan.name = field.value; checkout();};
-  disk.oninput = ()=>{plan.disk = disk.valueAsNumber; checkout();};
+  disk.oninput = ()=>{plan.disk = disk.valueAsNumber; clearSuggestion(); checkout();};
   for (const button of scope.querySelectorAll('[data-minutes]')) button.onclick = ()=>{
     plan.minutes = +button.dataset.minutes;
     checkout();
@@ -190,9 +254,11 @@ export function planner({root,plan,data,h,ico,call,launch}) {
     }
   };
 
-  async function reload(template,count) {
+  async function reload(template,count,pick=false) {
     if (loading) return;
     loading=true;
+    clearSuggestion();
+    if (pick) suggestion.textContent='Сравниваем цены и наличие…';
     checkout();
     $('#gpu-warning').textContent='Проверяем наличие…';
     try {
@@ -202,19 +268,33 @@ export function planner({root,plan,data,h,ico,call,launch}) {
       Object.assign(plan,params,{cpu:false});
       Object.assign(data,{gpus,gpusError:null});
       $('#gpu-warning').textContent='';
+      if (pick) {
+        const match=recommendGpu(data,plan,flow,memory.valueAsNumber||0,budget.valueAsNumber||Infinity);
+        if (match.gpu) plan.gpu=match.gpu.id;
+        configure(flow,false);
+        if (match.error) return showError(match.error);
+        suggestion.dataset.state='success';
+        suggestion.textContent=`Выбрано ${count} × ${gpu.gpu} · ${gpu.memory} ГБ на карту. ${flow.name} требует от ${flow.memory} ГБ. Минимум с диском ≈ ${money(match.hourly)}/ч · ${plan.center||'любой регион'}.`;
+      } else configure(flow);
     } catch (e) {
-      if (scope.isConnected) $('#gpu-warning').textContent=e.message+' Сохранена прежняя конфигурация.';
+      if (!scope.isConnected) return;
+      if (pick) {
+        $('#gpu-warning').textContent='';
+        showError('Не удалось подобрать GPU. '+e.message);
+      }
+      else $('#gpu-warning').textContent=e.message+' Сохранена прежняя конфигурация.';
     } finally {
       loading=false;
-      if (scope.isConnected) configure(flow);
+      if (scope.isConnected) checkout();
     }
   }
 
-  function configure(selected) {
+  function configure(selected,fallback=true) {
     flow=selected;
+    clearSuggestion();
     const available=data.gpus.filter(g=>!reason(g,flow,plan.count));
     gpu=available.find(g=>g.id===plan.gpu);
-    if (!gpu && plan.count===1) gpu=available[0];
+    if (fallback && !gpu && plan.count===1) gpu=available[0];
     if (gpu) plan.gpu=gpu.id;
     search.value='';
     cards();
@@ -237,6 +317,7 @@ export function planner({root,plan,data,h,ico,call,launch}) {
     const list=$('#pod-gpu');
     list.classList.remove('no-match');
     const options=data.gpus.filter(g=>all||!reason(g,flow,count));
+    $('#gpu-match').hidden=cpu;
     search.hidden=cpu||data.gpus.length<=4;
     $('#gpu-min').textContent=cpu?'Оба шаблона требуют NVIDIA CUDA. Запуск на CPU недоступен.':
       `${options.length} моделей · от ${flow.memory} ГБ VRAM на карту · цена за 1 GPU${live?'':' · демо'}`;
@@ -268,6 +349,7 @@ export function planner({root,plan,data,h,ico,call,launch}) {
       };
       search.oninput();
       buttons.forEach((button,i)=>button.onclick=()=>{
+        clearSuggestion();
         gpu=options[i];
         plan.gpu=gpu.id;
         placement();
@@ -289,6 +371,7 @@ export function planner({root,plan,data,h,ico,call,launch}) {
         [dc.id,regions[dc.region],dc.gdpr&&'GDPR',dc.network&&'Network Volume'].filter(Boolean).join(' · '),
         `<span class="rp-stock" data-stock="${h(dc.stock)}">${plan.count} × GPU · ${stock[dc.stock]||"Нет данных"}</span>`)).join('');
     for (const button of scope.querySelectorAll('[data-center]')) button.onclick=()=>{
+      clearSuggestion();
       plan.center=button.dataset.center||null;
       if (volume && volume.dataCenter!==plan.center) plan.volume=null;
       placement();
@@ -298,6 +381,7 @@ export function planner({root,plan,data,h,ico,call,launch}) {
       volumes.map(v=>row('volume',v.id,v.name,v.dataCenter+' · '+v.size+' ГБ',
         compatible(v.dataCenter)?'':'<small>Нет GPU</small>',!compatible(v.dataCenter))).join('');
     for (const button of scope.querySelectorAll('[data-volume]')) button.onclick=()=>{
+      clearSuggestion();
       plan.volume=button.dataset.volume||null;
       if (plan.volume) plan.center=volumes.find(v=>v.id===plan.volume).dataCenter;
       placement();
@@ -316,9 +400,12 @@ export function planner({root,plan,data,h,ico,call,launch}) {
     const compute=(gpu?.rate||0)*count;
     const total=compute+diskRate;
     const missingCenter=center&&!gpu?.centers?.some(dc=>dc.id===center);
+    const preferences=!memory.validity.valid||!budget.validity.valid?'Проверьте параметры подбора GPU.':
+      gpu && memory.valueAsNumber>gpu.memory?'У выбранной карты меньше VRAM, чем вы указали. Подберите другую карту.':
+      budget.valueAsNumber<total?'Стоимость пода с диском превышает бюджет. Подберите другую карту или измените бюджет.':'';
     const error=cpu?'Для запуска переключитесь на GPU.':!gpu?'Выберите доступный GPU.':
       missingCenter?'Выберите доступный дата-центр.':plan.volume&&volume?.dataCenter!==center?'Выберите сетевой диск заново.':
-      !plan.name.trim()?'Укажите имя пода.':!disk.validity.valid?'Укажите размер диска в целых ГБ.':'';
+      !plan.name.trim()?'Укажите имя пода.':!disk.validity.valid?'Укажите размер диска в целых ГБ.':preferences;
     for (const button of scope.querySelectorAll('[data-gpu]'))
       button.setAttribute('aria-pressed',button.dataset.gpu===gpu?.id);
     for (const button of scope.querySelectorAll('[data-minutes]'))
@@ -326,6 +413,8 @@ export function planner({root,plan,data,h,ico,call,launch}) {
     for (const button of scope.querySelectorAll('[data-template]')) button.disabled=loading;
     $('#gpu-label').textContent=cpu?'CPU':gpu?.gpu||'Количество GPU';
     $('#gpu-count').textContent=count+' GPU';
+    auto.disabled=loading;
+    memory.readOnly=budget.readOnly=loading;
     $('#gpu-less').disabled=loading||cpu||count<=1;
     $('#gpu-more').disabled=loading||cpu||!gpu||count>=(gpu?.max||1);
     $('#pod-launch').disabled=loading||!!error||!!data.error;

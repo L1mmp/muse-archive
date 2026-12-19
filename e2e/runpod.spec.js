@@ -41,6 +41,70 @@ test('Demo uses local timers, GPU minimums and separate sessions', async ({page}
   await expect(page.locator('[data-clock]')).toHaveCount(1);
 });
 
+test('Auto selection respects memory, hourly spending and placement without launching',async ({page})=>{
+  await open(page);
+  const auto=page.getByRole('button',{name:'Подобрать GPU'});
+  await page.locator('[data-volume="sample-volume"]').click();
+  await auto.click();
+  await expect(page.locator('#gpu-suggestion')).toContainText('1 × A40');
+  await expect(page.locator('[data-gpu="a40"]')).toHaveAttribute('aria-pressed','true');
+  await expect(page.locator('[data-volume="sample-volume"]')).toHaveAttribute('aria-pressed','true');
+  await page.locator('#gpu-memory').fill('80');
+  await page.locator('#gpu-budget').fill('2.10');
+  await auto.click();
+  await expect(page.locator('#gpu-suggestion')).toContainText('В бюджет');
+  await expect(page.locator('#gpu-label')).toHaveText('A40');
+  await expect(page.locator('#pod-launch')).toBeDisabled();
+  await page.locator('#gpu-budget').fill('2.20');
+  await auto.click();
+  await expect(page.locator('#gpu-label')).toHaveText('A100 PCIe');
+  await expect(page.locator('#pod-launch')).toBeEnabled();
+  await expect(page.locator('#pod-spec')).toContainText('EU-NL-1');
+  await expect(page.locator('.pod-session')).toHaveCount(0);
+});
+
+test('Demo walks through startup and reveals the editor only when ready',async ({page})=>{
+  await page.clock.install();
+  await open(page);
+  await page.locator('#pod-launch').click();
+  await expect(page.locator('[data-step=current]')).toContainText('GPU');
+  await expect(page.locator('.pod-session a')).toHaveCount(0);
+  await page.clock.fastForward(2500);
+  await expect(page.locator('[data-step=current]')).toContainText('Контейнер');
+  await page.clock.fastForward(2000);
+  await expect(page.locator('[data-step=current]')).toContainText('ComfyUI');
+  await page.clock.fastForward(2000);
+  await expect(page.locator('[data-step=done]')).toHaveCount(5);
+  await expect(page.locator('.pod-session a')).toBeVisible();
+});
+
+test('Live selection uses the region and real stock, then checks ComfyUI separately',async ({page})=>{
+  const card={gpu:'Local',id:'local',memory:48,rate:1.2,max:2,stock:'HIGH',centers:[{id:'eu',name:'Europe',stock:'HIGH'}]};
+  const gpus=[card,{...card,id:'away',rate:.3,centers:[]},{...card,id:'out',stock:'NONE',rate:.2},
+    {...card,id:'low',gpu:'Low',rate:.9,centers:[{id:'eu',name:'Europe',stock:'LOW'}]},
+    {...card,id:'best',gpu:'Best',rate:.9}];
+  const pod={id:'mocknew',name:'Live',status:'RUNNING',comfy:true,canStop:true,startedAt:new Date().toISOString()};
+  const requests=[];
+  await page.route('**/api/admin/runpod',route=>{
+    const {action}=route.request().postDataJSON();
+    requests.push(action);
+    const results={state:{connection:'mock',gpus:[card],pods:[pod]},library:{flows:[]},catalog:{gpus},
+      startup:{...pod,editor:requests.filter(a=>a==='startup').length===1?'waiting':'ready'}};
+    return route.fulfill({json:results[action]});
+  });
+  await page.clock.install();
+  await open(page);
+  await page.locator('[data-center="eu"]').click();
+  await page.locator('#gpu-auto').click();
+  await expect(page.locator('#gpu-label')).toHaveText('Best');
+  await expect(page.locator('.rp-startup')).toContainText('Ждём ответа');
+  await expect(page.locator('.pod-session a')).toHaveCount(0);
+  await expect.poll(()=>requests.filter(a=>a==='startup').length).toBe(1);
+  await page.clock.fastForward(8000);
+  await expect(page.locator('.pod-session a')).toHaveAttribute('href','https://mocknew-8188.proxy.runpod.net/');
+  expect(requests).not.toContain('create');
+});
+
 test('Template, stock, VRAM and storage choices are reflected in the quote',async ({page})=>{
   await open(page);
   await page.locator('[data-template="comfy"]').click();
@@ -114,7 +178,7 @@ test('Mock API supports connected sessions, balance, ComfyUI, LoRA and stop', as
     const results = {
       catalog:{gpus},library:{flows:[]},state:{connection:null}, connect:{connection:'mock',balance:15,billing:'PREPAID',pods:[],
         gpus,volumes:[{id:'disk',name:'Data',dataCenter:'EU-NL-1',size:50}]},
-      create:pod, stop:{...pod,status:'EXITED',canStop:false},
+      create:pod, startup:{...pod,editor:'ready'}, stop:{...pod,status:'EXITED',canStop:false},
       hubConnect:{hub:'tester'}, lora:{job:'example',filename:'model.safetensors'},progress:{status:'done'}
     };
     return route.fulfill({json:results[data.action]});
