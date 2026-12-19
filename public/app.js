@@ -936,7 +936,7 @@ function render(live=false){
    document.title=route().startsWith('photos')?'Фотолента · Muse Archive':route()==='knowledge/videos'?'Видеоисходники · База знаний':'Видеолента · Muse Archive';
    if(feed?.section===route() && $('#feed')) return feed.refresh();
    $('#main').innerHTML='<section id="feed"></section>';
-   feed=mountFeed($('#feed'),{section:route(),api,h,ico,upload:uploadFeedMedia,useSource,notice,syncVideoPreviews});
+   feed=mountFeed($('#feed'),{section:route(),api,h,ico,inspectPhoto,upload:uploadFeedMedia,useSource,notice,syncVideoPreviews});
    syncVideoPreviews();
    return;
  }
@@ -1530,6 +1530,115 @@ async function useSource(video){
     return modelUrl('/#item/'+encodeURIComponent(item.id),model);
   },url=>location.assign(url));
 }
+function inspectPhoto(image, suffix) {
+  const width = image.naturalWidth, height = image.naturalHeight;
+  const parent = image.parentElement;
+  const filename = image.alt.replace(/\.(png|jpe?g|webp)$/i, '') + suffix;
+  dialog.classList.add('photo-inspector');
+  panel(h(image.alt), `
+    <div class="photo-stage"></div>
+    <div class="photo-controls">
+      <span>${width} × ${height} px</span>
+      <button data-out aria-label="Уменьшить">${ico('minus',18)}</button>
+      <output aria-label="Масштаб"></output>
+      <button data-in aria-label="Увеличить">${ico('plus',18)}</button>
+      <button data-native title="Исходный размер">100%</button>
+      <button data-fit title="Вписать в окно" aria-label="Вписать в окно">${ico('fit',18)}</button>
+      <a download="${h(filename)}" href="${h(image.src)}">Скачать</a>
+    </div>`);
+  const stage = $('.photo-stage');
+  const controls = $('.photo-controls');
+  const button = name => controls.querySelector('[data-' + name + ']');
+  // Reuse the loaded original, avoiding a second authenticated download.
+  stage.append(image);
+  let scale = 1, x = 0, y = 0, fitted = true;
+  const fit = () => Math.min(1, stage.clientWidth / width, stage.clientHeight / height);
+  const clamp = (n, extent) => Math.sign(n) * Math.min(Math.abs(n), Math.max(0, extent / 2));
+  function paint() {
+    x = clamp(x, width * scale - stage.clientWidth);
+    y = clamp(y, height * scale - stage.clientHeight);
+    image.style.transform = `translate(${x}px,${y}px) scale(${scale})`;
+    controls.querySelector('output').textContent = Math.round(scale * 100) + '%';
+    button('out').disabled = scale <= fit();
+    button('in').disabled = scale >= 8;
+    stage.classList.toggle('can-pan', scale > fit());
+  }
+  function zoomTo(value, anchor = {x:0, y:0}, next = anchor) {
+    const target = Math.max(fit(), Math.min(8, value));
+    x = next.x + (x - anchor.x) * target / scale;
+    y = next.y + (y - anchor.y) * target / scale;
+    scale = target;
+    fitted = scale === fit();
+    paint();
+  }
+  function point(e) {
+    const rect = stage.getBoundingClientRect();
+    return {x:e.clientX - rect.left - rect.width / 2, y:e.clientY - rect.top - rect.height / 2};
+  }
+  function toggle(at) {
+    zoomTo(fitted ? Math.max(1,scale * 2) : fit(), at);
+  }
+  button('fit').onclick = () => zoomTo(fit());
+  button('native').onclick = () => zoomTo(1);
+  button('in').onclick = () => zoomTo(scale * 1.4);
+  button('out').onclick = () => zoomTo(scale / 1.4);
+  stage.onwheel = e => {
+    e.preventDefault();
+    zoomTo(scale * Math.exp(-Math.max(-.4, Math.min(.4, e.deltaY * (e.ctrlKey ? .015 : .003)))), point(e));
+  };
+  const pointers = new Map();
+  let tap, previousTap;
+  function pose() {
+    const [a,b] = pointers.values();
+    if (!b) return {...a, distance:1};
+    return {x:(a.x+b.x)/2, y:(a.y+b.y)/2, distance:Math.max(1, Math.hypot(a.x-b.x,a.y-b.y))};
+  }
+  stage.onpointerdown = e => {
+    if (e.button !== 0) return;
+    stage.setPointerCapture(e.pointerId);
+    pointers.set(e.pointerId, point(e));
+    tap = pointers.size === 1 ? point(e) : null;
+    if (!tap) previousTap = null;
+  };
+  stage.onpointermove = e => {
+    if (!pointers.has(e.pointerId)) return;
+    const before = pose();
+    pointers.set(e.pointerId, point(e));
+    const after = pose();
+    if (tap && Math.hypot(tap.x-after.x,tap.y-after.y)>5) tap=null;
+    zoomTo(scale * after.distance / before.distance, before, after);
+  };
+  stage.onpointercancel = stage.onlostpointercapture = e => {
+    if (pointers.delete(e.pointerId)) tap=null;
+  };
+  stage.onpointerup = e => {
+    if (!pointers.delete(e.pointerId) || !tap) return;
+    if (previousTap && e.timeStamp-previousTap.time<350 &&
+        Math.hypot(tap.x-previousTap.x,tap.y-previousTap.y)<30) {
+      toggle(tap);
+      previousTap=null;
+    } else previousTap={...tap,time:e.timeStamp};
+    tap=null;
+  };
+  dialog.onkeydown = e => {
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
+    const action = ({'+':'in', '=':'in', '-':'out', '0':'fit', '1':'native'})[e.key];
+    if (action) { e.preventDefault(); button(action).click(); }
+  };
+  zoomTo(fit());
+  const observer = new ResizeObserver(() => {
+    if (dialog.open && stage.isConnected) zoomTo(fitted ? fit() : scale);
+  });
+  observer.observe(stage);
+  dialog.addEventListener('close', () => {
+    observer.disconnect();
+    dialog.classList.remove('photo-inspector');
+    image.style.removeProperty('transform');
+    if (parent.isConnected && !parent.childElementCount) parent.append(image);
+    else image.remove();
+  }, {once:true});
+}
+
 function uploadFeedMedia(refresh){
   const photos=route().split('/')[0]==='photos';
   const noun=photos?'фото':'видео';

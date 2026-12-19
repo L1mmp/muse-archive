@@ -34,3 +34,52 @@ test('photos require distinct votes and drop out of accepted on a changed vote',
     expect((await (await partner.request.get('/api/photo-feed')).json())[0].vote).toBe('like');
   } finally { await partner.close(); }
 });
+
+test('inspect the original, zoom and pan without changing votes', async ({page}) => {
+  await signIn({page});
+  const image = await page.evaluate(() => {
+    const canvas = document.createElement('canvas');
+    canvas.width=1600;
+    canvas.height=2000;
+    return canvas.toDataURL();
+  });
+  await page.request.post('/api/photo-feed',{data:{title:'test.png',image}});
+  await page.goto('/#photos');
+  const photo=page.locator('.feed-screen img');
+  await expect(photo).toBeVisible();
+  await page.locator('.feed-screen').click();
+  const stage=page.locator('.photo-stage');
+  const enlarged=stage.locator('img');
+  await expect(page.getByText('1600 × 2000 px')).toBeVisible();
+  const bounds=await stage.boundingBox();
+  const initial=await enlarged.boundingBox();
+  expect(initial.height).toBeLessThanOrEqual(bounds.height+1);
+  await page.locator('[data-native]').click();
+  const original=await enlarged.boundingBox();
+  expect(original.width).toBe(1600);
+  expect(original.x+800).toBeCloseTo(bounds.x+bounds.width/2,0);
+  await page.mouse.move(400,300);
+  await page.mouse.down();
+  await page.mouse.move(550,340,{steps:5});
+  await page.mouse.up();
+  expect((await enlarged.boundingBox()).x-original.x).toBeCloseTo(150,0);
+  await page.mouse.wheel(0,-120);
+  await expect.poll(async ()=>(await enlarged.boundingBox()).width).toBeGreaterThan(1600);
+  await page.keyboard.press('0');
+  await expect(enlarged).toBeVisible();
+  expect((await enlarged.boundingBox()).height).toBeCloseTo(initial.height,0);
+  await page.keyboard.press('Escape');
+  await expect(photo).toBeVisible();
+  await page.locator('[data-expand]').click();
+  await expect(stage).toBeVisible();
+  await page.setViewportSize({width:390,height:844});
+  const session=await page.context().newCDPSession(page);
+  const touch=(type,xs)=>session.send('Input.dispatchTouchEvent',{type,touchPoints:xs.map((x,id)=>({x,y:350,id}))});
+  await touch('touchStart',[150,240]);
+  await touch('touchMove',[80,310]);
+  await touch('touchEnd',[]);
+  await expect.poll(async ()=>(await enlarged.boundingBox()).width).toBeGreaterThan(500);
+  await page.locator('#dismiss').click();
+  await expect(photo).toBeVisible();
+  expect((await (await page.request.get('/api/photo-feed')).json())[0].vote).toBeNull();
+});

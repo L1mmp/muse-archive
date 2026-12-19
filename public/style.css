@@ -747,3 +747,35 @@ main:has(#feed) { padding-block: 20px }
   #feed .feed-tabs:has([href="#photos"]) { flex-wrap:wrap; font-size:12px; gap:3px }
   #feed .feed-tabs:has([href="#photos"]) a { gap:2px; min-height:36px }
 }
+
+.feed-screen:has(img) { cursor:zoom-in }
+html:has(dialog.photo-inspector[open]) { overflow:hidden }
+dialog.photo-inspector {
+  width:100vw; max-width:none; height:100dvh; max-height:none; background:#101113;
+  margin:0; border:0; border-radius:0; padding:0; color:#fff; overflow:hidden;
+}
+.photo-inspector #panel { height:100%; display:grid; grid-template-rows:auto minmax(0,1fr) auto }
+.photo-inspector .dialoghead { margin:0; padding:8px 16px; padding-top:max(8px,env(safe-area-inset-top)); min-width:0 }
+.photo-inspector h2 { font:600 15px/1.5 Inter,sans-serif; overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
+.photo-inspector #dismiss { color:white; background:#28292e; flex:none }
+.photo-stage { position:relative; overflow:hidden; touch-action:none; user-select:none; background:#08090b }
+.photo-stage img { position:absolute; left:50%; top:50%; translate:-50% -50%; max-width:none; max-height:none; pointer-events:none }
+.photo-stage.can-pan { cursor:grab }
+.photo-stage.can-pan:active { cursor:grabbing }
+.photo-controls {
+  display:flex; flex-wrap:wrap; align-items:center; justify-content:center; gap:8px; padding:10px 6px;
+  padding-bottom:max(10px,env(safe-area-inset-bottom)); font-size:14px; font-variant-numeric:tabular-nums;
+}
+.photo-controls span { color:#b5b7bc; margin-right:12px }
+.photo-controls output { min-width:48px; text-align:center }
+.photo-controls button,.photo-controls a {
+  display:inline-grid; place-items:center; min-width:40px; min-height:40px;
+  background:#292b30; border:0; border-radius:9px; padding:0 10px;
+}
+.photo-controls button:disabled { opacity:.4 }
+.photo-controls button:hover:enabled,.photo-controls a:hover { background:#414349 }
+@media(max-width:600px) {
+  .photo-controls { gap:4px; font-size:13px }
+  .photo-controls span { flex-basis:100%; text-align:center; font-size:12px; margin:0 0 3px }
+  .photo-controls button,.photo-controls a { padding:0 6px; min-width:36px }
+}

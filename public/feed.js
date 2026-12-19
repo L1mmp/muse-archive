@@ -13,7 +13,7 @@ const PHOTO_VIEWS = {
 };
 const clock = seconds => Math.floor(seconds / 60) + ':' + String(Math.floor(seconds % 60)).padStart(2, '0');
 
-export function mountFeed(root, { section, api, h, ico, upload, useSource, notice, syncVideoPreviews }) {
+export function mountFeed(root, { section, api, h, ico, inspectPhoto, upload, useSource, notice, syncVideoPreviews }) {
   const photos = section.split('/')[0] === 'photos';
   const VIEWS = photos ? PHOTO_VIEWS : VIDEO_VIEWS;
   const base = photos ? '/api/photo-feed' : '/api/feed';
@@ -133,6 +133,7 @@ export function mountFeed(root, { section, api, h, ico, upload, useSource, notic
       const image = new Image();
       image.alt = current.title;
       image.draggable = false;
+      image.fetchPriority = 'high';
       image.onerror = () => { if (image.isConnected) notice('Не удалось открыть фото.'); };
       image.src = mediaUrl(current.id);
       screen.replaceChildren(image);
@@ -406,8 +407,15 @@ export function mountFeed(root, { section, api, h, ico, upload, useSource, notic
     if (card.getBoundingClientRect().top < 0) card.scrollIntoView({ block: 'center' });
   };
 
+  function inspect() {
+    const image = screen.querySelector('img');
+    const current = list.find(item => item.id === selection);
+    if (current && image?.naturalWidth) inspectPhoto(image, current.suffix);
+    else notice('Дождитесь загрузки оригинала.');
+  }
+
   function togglePlay() {
-    if (photos) return;
+    if (photos) return inspect();
     const player = $('video');
     if (!player.paused) player.pause();
     else player.play().catch(() => { if (player.isConnected) notice('Не удалось запустить видео.'); });
@@ -420,7 +428,12 @@ export function mountFeed(root, { section, api, h, ico, upload, useSource, notic
     event.currentTarget.innerHTML = ico(muted ? 'mute' : 'sound', 20);
     event.currentTarget.setAttribute('aria-label', muted ? 'Включить звук' : 'Выключить звук');
   };
+  if (photos) {
+    screen.title = 'Нажмите, чтобы рассмотреть оригинал';
+    $('[data-expand]').title = 'Открыть оригинал и увеличить';
+  }
   $('[data-expand]').onclick = async () => {
+    if (photos) return inspect();
     try {
       if (document.fullscreenElement) await document.exitFullscreen();
       else if (card.requestFullscreen) await card.requestFullscreen();
@@ -467,6 +480,11 @@ export function mountFeed(root, { section, api, h, ico, upload, useSource, notic
 
   let lastWheel = 0;
   card.addEventListener('wheel', event => {
+    if (photos && event.ctrlKey && event.deltaY < 0) {
+      event.preventDefault();
+      inspect();
+      return;
+    }
     if (event.ctrlKey || !event.deltaY || list.length < 2) return;
     const now = performance.now();
     const previous = lastWheel;
