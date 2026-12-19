@@ -4,6 +4,7 @@
   "private": true,
   "type": "module",
   "scripts": {
+    "build:runpod": "tailwindcss -i styles/runpod.css -o public/runpod.css --minify",
     "start": "python server.py",
     "init-accounts": "python server.py --init-accounts",
     "test": "node --test test/*.test.js",
@@ -13,6 +14,8 @@
     "node": ">=22.13.0"
   },
   "devDependencies": {
-    "@playwright/test": "1.66.0"
+    "@playwright/test": "1.66.0",
+    "@tailwindcss/cli": "^4.3.5",
+    "tailwindcss": "^4.3.5"
   }
 }

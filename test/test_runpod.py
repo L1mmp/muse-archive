@@ -7,7 +7,8 @@ import tempfile
 import unittest
 import zlib
 from pathlib import Path
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import MagicMock, patch
 
 import accounts
 import pod_lora
@@ -24,6 +25,43 @@ GPU = {
     "id": "L40S", "name": "L40S", "manufacturer": "NVIDIA", "memory": 48,
     "secure": True, "price": {"secure": 1.09}, "availability": "HIGH",
 }
+
+
+class ConnectionTests(unittest.IsolatedAsyncioTestCase):
+    async def test_runpod_uses_system_proxy_and_keeps_secret_in_header(self):
+        with patch("aiohttp.ClientSession") as session:
+            request = session.return_value.__aenter__.return_value.request = MagicMock()
+            response = request.return_value.__aenter__.return_value
+            response.status = 200
+            response.json.return_value = {"pods": []}
+            result = await runpod.Client("example-test-key").call("pods")
+            self.assertEqual(result, {"pods": []})
+            self.assertTrue(session.call_args.kwargs["trust_env"])
+            self.assertEqual(request.call_args.args, ("GET", "https://api.runpod.io/v2/pods"))
+            self.assertEqual(request.call_args.kwargs["headers"]["Authorization"], "Bearer example-test-key")
+            self.assertFalse(request.call_args.kwargs["allow_redirects"])
+
+    def test_errors_distinguish_network_token_and_permission(self):
+        response = SimpleNamespace(status=403, content_type="text/html", headers={"CF-Ray": "example"})
+        blocked = runpod.access_error(response, "pods", False)
+        self.assertEqual(blocked.status, 502)
+        self.assertIn("Cloudflare", str(blocked))
+        response.content_type = "application/json"
+        for path, write, scope in [("pods", False, "pods:read"), ("pods", True, "pods:write"),
+                                   ("billing/balance", False, "billing:read"), ("catalog/gpus", False, "catalog:read")]:
+            self.assertIn(scope, str(runpod.access_error(response, path, write)))
+        response.status = 401
+        denied = runpod.access_error(response, "pods", False)
+        self.assertIn("401", str(denied))
+        self.assertNotEqual(denied.status, 401)  # Keep the Muse session signed in.
+
+    def test_pasted_key_formats(self):
+        for value in ["Bearer example-test-key", ' RUNPOD_API_KEY="example-test-key" ',
+                      "example-test-key This key expires on 30 Jan 2027."]:
+            self.assertEqual(runpod.normalize_key(value), "example-test-key")
+        for value in ["hf_example-invalid", "two keys at once", " ", None]:
+            with self.assertRaises(Problem):
+                runpod.normalize_key(value)
 
 
 class RunpodTests(unittest.IsolatedAsyncioTestCase):

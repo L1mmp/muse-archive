@@ -59,11 +59,13 @@ export function libraryView(container, {all, selected, h, ico, choose, save, rem
           <label>Название<input name="title" maxlength="80" required placeholder="Например, Танец в студии" value="${h(previous?.name)}"></label>
           <label>Описание и инструкция<textarea name="description" rows="5" maxlength="6000"
             placeholder="Что делает граф, какие файлы нужны и что настроить…">${h(previous?.description)}</textarea></label>
-          <div class="admin-fields">
-            <label>Базовый профиль<select name="profile"><option value="">ComfyUI</option>
-              ${builtin.map(w=>`<option value="${w.id}" ${previous?.profile===w.id?'selected':''}>${w.name}</option>`).join('')}</select></label>
-            <label>Минимум VRAM, ГБ<input name="memory" type="number" min="1" max="256" required value="${previous?.memory||24}"></label>
-          </div>
+          <fieldset class="rp-profile"><legend>Базовый профиль</legend>
+            <div class="rp:grid rp:grid-cols-2 rp:gap-2">
+            ${[{id:'',name:'ComfyUI'},...builtin].map(w=>`<label class="check">
+              <input type="radio" name="profile" value="${w.id}" ${(previous?.profile||'')===w.id?'checked':''}>${w.name}
+            </label>`).join('')}</div>
+          </fieldset>
+          <label>Минимум VRAM, ГБ<input name="memory" type="number" min="${builtin.find(w=>w.id===previous?.profile)?.memory||1}" max="256" required value="${previous?.memory||24}"></label>
           <small>Профиль задаёт набор моделей на поде. Зависимости вашего JSON могут потребовать отдельной установки.</small>
         </div>
       </div>
@@ -88,7 +90,7 @@ export function libraryView(container, {all, selected, h, ico, choose, save, rem
     drop.ondragover = e => { e.preventDefault(); drop.classList.add('drag'); };
     drop.ondragleave = () => drop.classList.remove('drag');
     drop.ondrop = e => { e.preventDefault(); drop.classList.remove('drag'); select(e.dataTransfer.files[0]); };
-    profile.onchange = () => {
+    form.querySelector('.rp-profile').onchange = () => {
       const min = builtin.find(w=>w.id===profile.value)?.memory || 1;
       memory.min = min;
       memory.value = Math.max(min,+memory.value);
@@ -129,18 +131,23 @@ export function libraryView(container, {all, selected, h, ico, choose, save, rem
     field.scrollIntoView({block:'center'});
   }
 
-  container.innerHTML = `<div class="admin-line pod-heading"><h2>Библиотека флоу <sup>${all.length}</sup></h2>
+  container.innerHTML = `<div class="admin-line pod-heading"><h2>Новый сеанс</h2>
     <button class="secondary" id="flow-add">${ico('plus',16)}Добавить флоу</button></div>
     <div id="flow-editor" hidden></div>
-    <div class="admin-stack" id="flow-workspace">
+    <div id="flow-workspace">
+      <div class="rp-stack rp:flex rp:flex-col rp:gap-4 rp:min-w-0">
+      <section class="rp-block box">
+      <div class="rp-title"><span>01</span><h2>Выберите флоу</h2><small>${all.length} в библиотеке</small></div>
       <div class="flow-grid">${all.map((w,i)=>`<button data-workflow="${i}" class="flow-card">
         ${cover(i)}
-        <span class="flow-type">${w.custom?'Общий флоу':i===2?'Фото':'Видео'}</span>
         <span aria-hidden="true" class="flow-check"></span>
         <span class="flow-text"><b>${h(w.name)}</b><span>${h(w.custom?w.description||w.file:w.kind)}</span>
           <small>${w.custom?'JSON':w.time} · от ${w.memory} ГБ</small></span>
       </button>`).join('')}</div>
-      <div class="admin-columns" id="flow-columns"><section class="admin-box box" id="flow-details"></section></div>
+      </section>
+      <section class="admin-box box" id="flow-details"></section>
+      </div>
+      <div class="rp:min-w-0" id="flow-columns"></div>
     </div>`;
   $('#flow-add').onclick = () => editor();
   for (const card of container.querySelectorAll('[data-workflow]')) card.onclick = ()=>show(all[card.dataset.workflow]);

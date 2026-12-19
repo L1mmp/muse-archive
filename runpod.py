@@ -17,6 +17,43 @@ WORKFLOWS = {"animator_v21": 48, "animator_v25": 48, "ofm_nsfw": 24}
 CUDA = "12.8"
 
 
+def provider_session(timeout):
+    # Respect the machine's proxy settings (including Windows Internet Settings).
+    return aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=timeout), trust_env=True)
+
+
+def normalize_key(value):
+    require(isinstance(value, str), "Введите API-ключ Runpod.")
+    value = value.strip().strip("\ufeff\u200b")
+    value = re.sub(r"^(?:(?:authorization:\s*)?bearer\s+|(?:export\s+)?RUNPOD_API_KEY\s*=\s*)",
+                   "", value, flags=re.I)
+    value = re.sub(r"\s*This key expires on .+$", "", value, flags=re.I).strip()
+    if len(value) > 1 and value[0] in "\"'" and value[0] == value[-1]:
+        value = value[1:-1]
+    require(re.fullmatch(r"[!-~]{12,512}", value) and not value.startswith(("hf_", "muse_")),
+            "Вставьте один API-ключ из Runpod → Credentials → API Keys.")
+    return value
+
+
+def access_error(response, path, write):
+    # Do not forward provider errors, which may contain the request or credentials.
+    if response.content_type == "text/html":
+        source = "Cloudflare" if response.headers.get("CF-Ray") else "Сетевой фильтр"
+        return Problem(502, f"{source} вернул HTML вместо Runpod API (HTTP {response.status}). "
+                       "Проверьте сеть и системный HTTPS-прокси на компьютере с Muse.")
+    if response.status == 401:
+        return Problem(403, "Runpod не принял ключ (HTTP 401). Проверьте срок действия и отзыв ключа в Credentials.")
+    if write:
+        scope, subject = "pods:write", "управление подом"
+    elif path == "billing/balance":
+        scope, subject = "billing:read", "чтение баланса"
+    elif path == "catalog/gpus":
+        scope, subject = "catalog:read", "каталог GPU"
+    else:
+        scope, subject = "pods:read", "просмотр подов"
+    return Problem(403, f"Runpod запретил {subject} (HTTP 403). Проверьте право {scope} у ключа и доступ к команде.")
+
+
 def encode_graph(graph):
     require(isinstance(graph, dict) and isinstance(graph.get("nodes"), list) and graph["nodes"]
             and all(isinstance(n, dict) and isinstance(n.get("type"), str) for n in graph["nodes"]),
@@ -116,7 +153,7 @@ def hub_file(value):
 async def hub_request(token, url=None):
     headers = {"Authorization": "Bearer " + token}
     try:
-        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=15)) as http:
+        async with provider_session(15) as http:
             async with http.get(url or "https://huggingface.co/api/whoami-v2", headers=headers,
                                 allow_redirects=False) as response:
                 require(response.status not in (401, 403, 404),
@@ -148,16 +185,16 @@ class Client:
         self.tasks = set()
 
     async def call(self, path, payload=None, *, params=None, request_id=None):
-        headers = {"Authorization": "Bearer " + self.key}
+        headers = {"Authorization": "Bearer " + self.key, "Accept": "application/json"}
         if request_id:
             headers["Idempotency-Key"] = request_id
         try:
-            async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=30)) as client:
+            async with provider_session(30) as client:
                 async with client.request("GET" if payload is None else "POST",
                                           "https://api.runpod.io/v2/" + path, params=params,
                                           headers=headers, json=payload, allow_redirects=False) as response:
                     if response.status in (401, 403):
-                        raise Problem(403, "Runpod отклонил ключ или не хватает прав для этого действия.")
+                        raise access_error(response, path, payload is not None)
                     if response.status == 429:
                         raise Problem(429, "Лимит Runpod. Повторите через минуту.")
                     require(200 <= response.status < 300,
@@ -165,6 +202,8 @@ class Client:
                     result = await response.json()
                     require(isinstance(result, dict), "Некорректный ответ Runpod.", 502)
                     return result
+        except (aiohttp.ClientProxyConnectionError, aiohttp.ClientHttpProxyError):
+            raise Problem(502, "Не удалось подключиться через системный прокси Muse. Проверьте настройки сети.") from None
         except (aiohttp.ClientError, TimeoutError, ValueError):
             raise Problem(502, "Нет ответа Runpod. Перед повторным запуском обновите список подов.") from None
 
@@ -344,9 +383,7 @@ class Runpod:
             self.hf_token = self.hub = None
             return {"hub": None}
         if action == "connect":
-            key = data.get("key")
-            require(isinstance(key, str) and re.fullmatch(r"[!-~]{12,512}", key), "Проверьте API-ключ Runpod.")
-            new = Client(key)
+            new = Client(normalize_key(data.get("key")))
             state = await new.snapshot(True)
             check()
             require(self.client is None, "Runpod уже подключён. Обновите страницу.", 409)

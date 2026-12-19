@@ -29,6 +29,7 @@ const defaults = [
 ];
 const examples = [
   {id:'4090', gpu:'RTX 4090', memory:24, rate:0.59},
+  {id:'5090', gpu:'RTX 5090', memory:32, rate:0.89},
   {id:'l40s', gpu:'L40S', memory:48, rate:1.09},
   {id:'a100', gpu:'A100', memory:80, rate:1.89}
 ];
@@ -44,6 +45,38 @@ const states = {RUNNING:'Работает',STARTING:'Запуск',PROVISIONING:
 const active = p => ['RUNNING','STARTING','PROVISIONING'].includes(p.status);
 const demo = hub => ({connection:null, hub, pods:[], gpus:examples, balance:20, billing:'PREPAID'});
 
+// Locally drawn covers and hardware avoid third-party requests from the private dashboard.
+function orbit() {
+  const traces = Array.from({length:42},(_,i)=>
+    `<ellipse cx="187" cy="113" rx="157" ry="${30+i*1.35}" transform="rotate(${-55+i*1.6} 187 113)" opacity="${.28+.014*i}"/>`
+  ).join('');
+  return `<svg class="rp-orbit" viewBox="0 0 374 226" fill="none" aria-hidden="true">
+    <defs><linearGradient id="rp-spectrum" x1="0%" y1="5%" x2="95%" y2="100%">
+      <stop stop-color="#ffe4c3"/><stop offset=".34" stop-color="#ff8665"/>
+      <stop offset=".67" stop-color="#ff566b"/><stop offset="1" stop-color="#be96ff"/>
+    </linearGradient></defs>
+    <g stroke="url(#rp-spectrum)" stroke-width=".95">${traces}</g>
+  </svg>`;
+}
+
+function hardware(memory) {
+  const colour = memory>=80?'#ab97fb':memory>=48?'#57cebc':'#ff9673';
+  const blades = Array.from({length:10},(_,i)=>
+    `<path transform="rotate(${i*36})" d="M-1 -2 Q-6 -5 -4 -9 Q-1 -11 2 -10 L0 -3Z" fill="#9099ae"/>`).join('');
+  const fan = x=>`<g transform="translate(${x} 17)"><circle r="12" fill="#111622" stroke="#52576a"/>${blades}
+    <circle r="3" fill="#111622" stroke="${colour}"/></g>`;
+  return `<svg width="62" height="38" viewBox="0 0 72 43" fill="none" aria-hidden="true">
+    <path d="M14 34v5h10v-5m3 0v5h24v-5" fill="#dca553"/>
+    <path d="M1 1h6v40" stroke="#9297a1" stroke-width="2"/>
+    <rect x="7" y="2" width="64" height="33" rx="4" fill="#323849"/>
+    <path d="M9 5h24l-4 3H9zm59 26H45l4-3h19z" fill="${colour}"/>
+    <path d="M34 33l8-29h3l-8 29z" fill="#666f83"/>
+    ${fan(22)}${fan(55)}
+  </svg>`;
+}
+const presets = [0,15,30,60,120,240,480,720,1440];
+const duration = n => !n?'Без лимита': n%60 ? n+' мин' : n/60+' ч';
+
 export function createRunpod({api,h,ico,panel,dialog,notice}) {
   let flows, showFlow;
   let data, root, ticker, polling, busy, updated, flow, gpu, minutes, pendingLaunch;
@@ -57,7 +90,7 @@ export function createRunpod({api,h,ico,panel,dialog,notice}) {
     data = root = pendingLaunch = null;
     flows = defaults;
     flow = flows[0];
-    gpu = examples[1];
+    gpu = examples.find(g=>g.memory>=flow.memory);
     minutes = 0;
     busy = false;
   }
@@ -119,7 +152,11 @@ export function createRunpod({api,h,ico,panel,dialog,notice}) {
       else {
         $('#pod-error').textContent = data.error || '';
         $('#pod-hub').textContent = hubLabel();
+        const badge = $('.rp-indicator');
+        badge.classList.toggle('on',!!data.connection&&!data.error);
+        badge.textContent = data.connection ? (data.error?'Ошибка соединения':'Runpod подключён'):'Демо без списаний';
         if (result.gpus) config();
+        else checkout();
         renderSessions();
         tick();
       }
@@ -176,11 +213,16 @@ export function createRunpod({api,h,ico,panel,dialog,notice}) {
   function credentials(hub) {
     const name = hub ? 'Hugging Face' : 'Runpod';
     const connected = hub ? data.hub : data.connection;
-    const hint = hub ? 'Для своих и приватных LoRA используйте персональный токен с правом чтения. Доступные токену LoRA смогут скачивать все участники Muse.'
-      : 'Для мониторинга нужны pods:read, catalog:read и billing:read. Для управления подами и загрузки моделей нужен pods:write.';
+    const hint = hub ? '<p>Для приватных LoRA нужен персональный токен с правом чтения. Доступные ему модели смогут скачивать все участники Muse.</p>'
+      : `<div class="rp-permissions">
+        <div><span>Просмотр подов</span><code>pods:read</code></div>
+        <div><span>Цены и GPU</span><code>catalog:read</code></div>
+        <div><span>Баланс</span><code>billing:read</code></div>
+        <div><span>Запуск, остановка и файлы</span><code>pods:write</code></div>
+      </div><a class="text-action" target="_blank" rel="noopener noreferrer" href="https://docs.runpod.io/get-started/credentials">Где создать ключ Runpod ↗</a>`;
     const fields = connected
       ? `<p>Отключить ${name} у всех участников Muse? Запущенные поды продолжат работу и расход средств.</p>`
-      : `<p>${hint}</p><label>${hub?'Токен':'API-ключ'} ${name}
+      : `${hint}<label>${hub?'Токен':'API-ключ'} ${name}
           <input name="secret" type="password" required autocomplete="off" maxlength="512" spellcheck="false"></label>
           <p>${hub?'':'Все участники Muse смогут создавать платные поды и выключать их. '}Ключ останется в памяти сервера до отключения или перезапуска.</p>`;
     form(name, fields, connected?'Отключить':'Подключить', async el=>{
@@ -216,36 +258,48 @@ export function createRunpod({api,h,ico,panel,dialog,notice}) {
 
   function render() {
     const live = !!data.connection;
-    root.innerHTML = `<div class="admin-stack">
-      <div class="pod-banner admin-line">
-        <strong>${live?'Runpod подключён':'Демо'}</strong>
-        <span>${live?'Общий ключ · реальные списания':'Пример с балансом $20. Без списаний.'}</span>
-        <button class="secondary" id="pod-key">${ico('link',15)}${live?'Отключить Runpod':'Подключить Runpod'}</button>
-        <button class="secondary" id="pod-hub">${h(hubLabel())}</button>
-      </div>
-      <div class="pod-metrics box">
-        <div><small>Баланс</small><strong id="pod-balance"></strong></div>
-        <div><small>Расход подов</small><strong id="pod-rate"></strong></div>
-        <div><small>Баланса хватит примерно на</small><strong id="pod-left"></strong></div>
-      </div>
-      <section class="admin-stack">
-        <div class="admin-line pod-heading"><h2>Сеансы <sup id="pod-count"></sup></h2>
-          <button class="secondary" id="pod-refresh">${ico('refresh',15)} Обновить</button></div>
-        <small id="pod-note"></small>
+    root.innerHTML = `<div class="rp-page rp:flex rp:flex-col rp:gap-5">
+      <section class="rp-hero">
+        ${orbit()}
+        <div class="rp-connect rp:relative rp:flex rp:flex-wrap rp:items-center rp:gap-2">
+          <span class="rp-indicator ${live&&!data.error?'on':''}">${live?(data.error?'Ошибка соединения':'Runpod подключён'):'Демо без списаний'}</span>
+          <button id="pod-key">${ico('link',15)}${live?'Отключить Runpod':'Подключить Runpod'}</button>
+          <button id="pod-hub">${h(hubLabel())}</button>
+        </div>
+        <div class="rp-metrics rp:relative rp:grid rp:grid-cols-3 rp:tabular-nums">
+          <div><small>Баланс</small><strong id="pod-balance"></strong></div>
+          <div><small>Расход подов</small><strong id="pod-rate"></strong></div>
+          <div><small>Осталось ≈</small><strong id="pod-left"></strong></div>
+        </div>
+        <small id="pod-note" class="rp:relative"></small>
+      </section>
+      <section class="rp-sessions">
+        <div class="rp:flex rp:flex-wrap rp:items-center rp:gap-3">
+          <h2>Сеансы</h2><span id="pod-count"></span>
+          <button class="secondary rp:ml-auto" id="pod-refresh">${ico('refresh',15)}Обновить</button>
+        </div>
         <div id="pod-error" role="alert" class="admin-error">${h(data.error)}</div>
         <div id="pod-sessions" class="admin-stack"></div>
         <section id="pod-files" hidden></section>
       </section>
       <section id="flow-library" class="admin-stack"></section>
-        <section class="admin-box box pod-summary"><h2>Конфигурация</h2>
-          <div id="pod-config"></div>
-          <label>Под и цена за час<select id="pod-gpu"></select></label>
-          <label>Автовыключение<select id="pod-limit">${[0,15,30,60,120,240,480,720,1440].map(n=>
-            `<option value="${n}" ${n===minutes?'selected':''}>${n?n+' мин':'Без ограничения'}</option>`).join('')}</select></label>
-          <div class="pod-cost" aria-live="polite"></div>
+      <section class="box rp-block pod-summary rp:flex rp:flex-col rp:gap-5">
+        <div class="rp-title"><span>02</span><h2>Выберите GPU</h2><small id="gpu-min"></small></div>
+        <input type="search" hidden id="gpu-search" aria-label="Поиск GPU" placeholder="Поиск по названию или объёму памяти">
+        <div id="pod-gpu" class="rp:grid rp:grid-cols-2 rp:gap-2" role="group" aria-label="Под и цена за час"></div>
+        <div class="rp-title"><span>03</span><h2>Автовыключение</h2></div>
+        <div id="pod-limit" class="rp:flex rp:flex-wrap rp:gap-2" role="group" aria-label="Автовыключение">
+          ${presets.map(n=>`<button data-minutes="${n}" aria-pressed="${n===minutes}">${duration(n)}</button>`).join('')}
+        </div>
+        <div class="rp-checkout rp:grid rp:gap-4">
+          <div class="rp:flex rp:items-center rp:justify-between rp:gap-3">
+            <div id="pod-config"></div>
+            <div class="pod-cost" aria-live="polite"></div>
+          </div>
           <button id="pod-launch" class="primary">${ico('play',16)}Запустить под${live?'':' · демо'}</button>
-        </section>
-      </div>`;
+        </div>
+      </section>
+    </div>`;
     $('#pod-key').onclick = () => credentials(false);
     $('#pod-hub').onclick = () => credentials(true);
     $('#pod-refresh').onclick = () => refresh(true);
@@ -256,8 +310,10 @@ export function createRunpod({api,h,ico,panel,dialog,notice}) {
       remove:id=>changeFlow('deleteFlow',{id,confirm:true})
     });
     $('#flow-columns').append($('.pod-summary'));
-    $('#pod-gpu').onchange = e => { gpu = data.gpus.find(g=>g.id===e.target.value); config(); };
-    $('#pod-limit').onchange = e => { minutes = +e.target.value; config(); };
+    for (const button of root.querySelectorAll('[data-minutes]')) button.onclick = ()=>{
+      minutes = Number(button.dataset.minutes);
+      checkout();
+    };
     $('#pod-launch').onclick = launch;
     renderSessions();
     tick();
@@ -266,16 +322,48 @@ export function createRunpod({api,h,ico,panel,dialog,notice}) {
   function config() {
     const options = data.gpus.filter(g=>g.memory>=flow.memory);
     gpu = options.find(g=>g.id===gpu?.id) || options[0];
-    $('#pod-config').innerHTML = `<strong>${h(flow.name)}</strong><small>${h(flow.file||flow.id)} · Secure Cloud · 200 ГБ</small>`;
-    $('#pod-gpu').innerHTML = options.map(g=>`<option value="${h(g.id)}" ${g===gpu?'selected':''}>${h(g.gpu)} · ${g.memory} ГБ · ${money(g.rate)}/ч</option>`).join('');
-    $('#pod-gpu').disabled = $('#pod-launch').disabled = !gpu;
-    $('.pod-cost').innerHTML = gpu ? `<small>${minutes?'Цена GPU за '+minutes+' мин':'Цена GPU за час'}</small>
-      <strong>${money(gpu.rate * (minutes || 60) / 60)}</strong> <span>${minutes?money(gpu.rate)+'/ч':'без автоостановки'}</span>`
-      : h(data.catalogError || 'Нет доступных GPU с нужным объёмом памяти.');
+    $('#gpu-min').textContent = 'от '+flow.memory+' ГБ VRAM';
+    const search = $('#gpu-search');
+    search.hidden = options.length <= 4;
+    search.value = '';
+    $('#pod-gpu').innerHTML = options.map((g,i)=>`<button class="rp-gpu" data-gpu="${h(g.id)}" aria-pressed="${gpu===g}">
+      <span class="rp:flex rp:items-center rp:justify-between">${hardware(g.memory)}<span class="rp-radio"></span></span>
+      <b>${h(g.gpu)}</b>
+      <span class="rp-gpu-meta"><span>${g.memory} ГБ</span><strong>${money(g.rate)}/ч</strong></span>
+      <span class="rp-track" aria-hidden="true"><i style="width:${Math.min(100,flow.memory/g.memory*100)}%"></i></span>
+      <small>${g.memory===flow.memory?'Минимум для флоу':'Запас '+(g.memory-flow.memory)+' ГБ'}</small>
+    </button>`).join('') || `<div class="rp:col-span-2 admin-error">${h(data.catalogError || 'Нет доступных GPU с нужным объёмом памяти.')}</div>`;
+    const cards = root.querySelectorAll('[data-gpu]');
+    search.oninput = () => {
+      const query = search.value.toLowerCase().trim();
+      cards.forEach((card,i)=>{
+        card.hidden = ![options[i].id,options[i].gpu,options[i].memory+' ГБ'].join(' ').toLowerCase().includes(query);
+      });
+      $('#pod-gpu').classList.toggle('no-match', !$('#pod-gpu button:not([hidden])'));
+    };
+    for (const button of cards) button.onclick = ()=>{
+      gpu = options.find(g=>g.id===button.dataset.gpu);
+      checkout();
+    };
+    checkout();
+    const selected = $('#pod-gpu [aria-pressed=true]');
+    if (selected) $('#pod-gpu').scrollTop = selected.offsetTop - $('#pod-gpu').offsetTop;
+  }
+
+  function checkout() {
+    for (const button of root.querySelectorAll('[data-gpu]'))
+      button.setAttribute('aria-pressed',button.dataset.gpu===gpu?.id);
+    for (const button of root.querySelectorAll('[data-minutes]'))
+      button.setAttribute('aria-pressed',+button.dataset.minutes===minutes);
+    $('#pod-launch').disabled = !gpu || !!data.error;
+    $('#pod-config').innerHTML = `<b>${h(flow.name)}</b><small>${h(flow.file||flow.id)}</small>
+      <small>${gpu?h(gpu.gpu)+' · ':''}Secure Cloud · 200 ГБ</small>`;
+    $('.pod-cost').innerHTML = gpu ? `<small>${minutes?'За '+duration(minutes):'За час'}</small>
+      <strong>${money(gpu.rate * (minutes || 60) / 60)}</strong>` : '';
   }
 
   function launch() {
-    if (!gpu || busy) return;
+    if (!gpu || busy || data.error) return;
     if (!data.connection) {
       const now = Date.now();
       data.pods.unshift({id:'demo-'+(data.pods.length+1),name:flow.name,workflow:flow.id,
@@ -359,7 +447,7 @@ export function createRunpod({api,h,ico,panel,dialog,notice}) {
         ${p.transfer?`<small>${p.transfer==='done'?'Граф добавлен в Workflows · '+h(p.filename):p.transfer==='waiting'?'Ожидание запуска для передачи графа…':'Не удалось передать JSON. Загрузите граф вручную.'}</small>`:''}
         ${p.comfy&&active(p)&&data.connection?'<small>Ссылка станет доступна после старта ComfyUI. Если граф отсутствует, добавьте его через «Загрузить модели».</small>':''}
       </article>`;
-    }).join('') || '<div class="pod-empty box">Сеансов пока нет. Выберите workflow и под ниже.</div>';
+    }).join('');
     for (const card of target.querySelectorAll('article')) {
       const p = rows[card.dataset.index];
       const w = flows.find(f=>f.id===p.workflow);
@@ -404,8 +492,9 @@ export function createRunpod({api,h,ico,panel,dialog,notice}) {
     $('#pod-rate').textContent = rate===null?'—':money(rate)+'/ч';
     const estimate = balance*hour/rate - (data.connection?now-updated:0);
     $('#pod-left').textContent = postpaid?'Постоплата':rate && Number.isFinite(balance)?clock(estimate):'—';
-    $('#pod-note').textContent = (data.billingError || '') + (data.connection?' Сверка каждые 30 с · '+new Date(updated).toLocaleTimeString('ru-RU')+' · ':'')
-      +'Прогноз по текущим тарифам всех активных подов, без дисков и других сервисов.';
+    $('#pod-note').textContent = data.billingError || (data.connection && updated ?
+      'Обновлено в '+new Date(updated).toLocaleTimeString('ru-RU')+' · ' : '') +
+      (running.length?'Прогноз по активным подам без дисков и других сервисов.':'Запустите под для расчёта времени работы.');
     for (const card of root.querySelectorAll('.pod-session')) {
       const p = running.find(p=>p.id===card.dataset.pod);
       if (!p) continue;

@@ -19,14 +19,15 @@ const open = async page => {
 test('Demo uses local timers, GPU minimums and separate sessions', async ({page}) => {
   await open(page);
   await expect(page.locator('#pod-config')).toContainText('animator_v21_OFM.json');
-  await expect(page.locator('#pod-gpu option')).toHaveCount(2);
-  await expect(page.locator('#pod-limit')).toHaveValue('0');
+  await expect(page.locator('#pod-gpu [data-gpu]')).toHaveCount(2);
+  await expect(page.locator('[data-minutes="0"]')).toHaveAttribute('aria-pressed','true');
+  await expect(page.locator('#admin-content select')).toHaveCount(0);
   await page.getByRole('button',{name:/Animator V2.5/}).click();
   await expect(page.locator('#flow-details')).toContainText('SimpleKnobNode');
   await page.locator('#pod-launch').click();
   await page.getByRole('button',{name:/OFM NSFW/}).click();
-  await page.locator('#pod-gpu').selectOption('4090');
-  await page.getByLabel('Автовыключение').selectOption('120');
+  await page.getByRole('button',{name:/RTX 4090/}).click();
+  await page.getByRole('button',{name:'2 ч',exact:true}).click();
   await expect(page.locator('.pod-cost strong')).toHaveText('$1.18');
   await page.locator('#pod-launch').click();
   await expect(page.locator('#pod-rate')).toHaveText('$1.68/ч');
@@ -38,6 +39,33 @@ test('Demo uses local timers, GPU minimums and separate sessions', async ({page}
   await page.getByRole('button',{name:'Выключить под'}).click();
   await expect(page.locator('#pod-rate')).toHaveText('$1.09/ч');
   await expect(page.locator('[data-clock]')).toHaveCount(1);
+});
+
+test('Runpod connection can retry after a network denial and filter a large GPU catalog',async ({page})=>{
+  let attempts = 0;
+  const gpus = Array.from({length:8},(_,i)=>({id:'card'+i,gpu:'GPU '+i,memory:48+i,rate:1+i}));
+  await page.route('**/api/admin/runpod', route=>{
+    const {action} = route.request().postDataJSON();
+    if (action==='state') return route.fulfill({json:{connection:null}});
+    if (action==='library') return route.fulfill({json:{flows:[]}});
+    if (!attempts++) return route.fulfill({status:502,json:{error:'Cloudflare · HTTP 403'}});
+    return route.fulfill({json:{connection:'mock',pods:[],gpus,billingError:'Нужно право billing:read'}});
+  });
+  await open(page);
+  await page.locator('#pod-key').click();
+  const dialog = page.getByRole('dialog');
+  const key = dialog.locator('input');
+  await key.fill('example-test-key');
+  await dialog.locator('.primary').click();
+  await expect(dialog.getByRole('alert')).toContainText('Cloudflare');
+  await expect(key).toHaveValue('');
+  await key.fill('example-test-key');
+  await dialog.locator('.primary').click();
+  await expect(page.locator('#pod-note')).toContainText('billing:read');
+  await page.getByLabel('Поиск GPU').fill('GPU 7');
+  await expect(page.locator('[data-gpu]:visible')).toHaveCount(1);
+  await page.locator('[data-gpu="card7"]').click();
+  await expect(page.locator('.pod-cost strong')).toHaveText('$8.00');
 });
 
 test('Mock API supports connected sessions, balance, ComfyUI, LoRA and stop', async ({page})=>{
@@ -93,7 +121,7 @@ test('Inline library stores a workflow, escapes text and supports editing and de
   await expect(title).toHaveValue('studio');
   await title.fill('Портрет <test>');
   await page.getByLabel('Описание и инструкция').fill('Как использовать\n<img src=x>');
-  await page.getByLabel('Базовый профиль').selectOption('animator_v25');
+  await page.getByRole('radio',{name:'Animator V2.5'}).check();
   await expect(page.getByLabel('Минимум VRAM, ГБ')).toHaveValue('48');
   await page.getByRole('button',{name:'Добавить в библиотеку'}).click();
   await expect(page.locator('#flow-details')).toContainText('Портрет <test>');
