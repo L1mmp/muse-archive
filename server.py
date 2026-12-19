@@ -25,6 +25,7 @@ import archive
 import board
 import feed
 import metadata
+from runpod import Runpod
 from common import MIB, ROOT, Problem, require, timestamp, uid
 from updates import Updates
 
@@ -34,6 +35,8 @@ PUBLIC = {
     "app.js",
     "task-drag.js",
     "admin.js",
+    "runpod.js",
+    "workflows.js",
     "admin.css",
     "social.js",
     "guideline.js",
@@ -60,6 +63,7 @@ LIMITS = {
     "/api/tasks": 65536,
     "/api/guideline": MIB,
     "/api/admin": 7 * MIB,
+    "/api/admin/runpod": 2 * MIB,
     "/api/admin/logs": 256,
     "/api/favorites": 1024,
     "/api/photo-feed": 23 * MIB,
@@ -342,6 +346,7 @@ class Muse:
         self.photos = feed.PhotoFeed(self.db, self.vault.path)
         self.feed = feed.Feed(self.db, self.vault.path)
         self.auth = accounts.Auth(self.db, bool(origin))
+        self.runpod = Runpod(self.db)
         self.admin_dir = path.with_name(path.name + ".admin")
         self.events = Events()
         self.media = metadata.Metadata()
@@ -391,7 +396,7 @@ class Muse:
         public_auth = route in ("/api/auth/login", "/api/auth/logout")
         private = route.startswith(("/image/", "/api/")) and not public_auth
         login = self.auth.session(req) if private else None
-        if public_auth or route in ("/api/tokens", "/api/update"):
+        if public_auth or route in ("/api/tokens", "/api/update", "/api/admin/runpod"):
             require("Authorization" not in req.headers, "Доступно только через сайт.", 403)
 
         def check():
@@ -442,7 +447,7 @@ class Muse:
                 self.auth.logout(req, response)
             return response
         require(route in LIMITS or telegram or video or meta or item, "Материал не найден.", 404)
-        if route in ("/api/admin", "/api/admin/logs", "/api/tokens"):
+        if route in ("/api/admin", "/api/admin/logs", "/api/admin/runpod", "/api/tokens"):
             require(req.headers.get("Origin") == origin, "Запрос отклонён.", 403)
         if self.updates.busy(self.updates.state()):
             raise Problem(
@@ -560,6 +565,9 @@ class Muse:
 
         data = await body(req, LIMITS.get(route, 65 * MIB))
         check()
+        if route == "/api/admin/runpod":
+            result = await self.runpod.handle(data, check, login)
+            return web.json_response(result)
         if route == "/api/admin/logs":
             report_telegram_failure(self.admin_store, data)
             return web.json_response({"ok": True})

@@ -1,3 +1,4 @@
+import { createRunpod } from './runpod.js';
 // Muse Admin shares the archive's navigation, dialog and authenticated HTTP client.
 export function createAdmin({ api, h, ico, panel, notice, dialog }) {
   const links = [
@@ -19,13 +20,13 @@ export function createAdmin({ api, h, ico, panel, notice, dialog }) {
   let version = 0, root, section, accountId, state, disposed = false, writing;
   let deferred = false;
   let query = '', scope = 'all', order = 'id', view = 'grid';
-  let podDemo = createPodDemo();
+  const runpod = createRunpod({api, h, ico, panel, dialog, notice});
 
   function release(files) {
     for (const file of files) URL.revokeObjectURL(file.url);
   }
   function reset() {
-    podDemo = createPodDemo();
+    runpod.reset();
     localFailures.length = 0;
     release(library.splice(0));
     for (const files of drafts.values()) release(files);
@@ -63,7 +64,7 @@ export function createAdmin({ api, h, ico, panel, notice, dialog }) {
 
   async function refresh() {
     const container = root, previous = state;
-    if (disposed || !container?.isConnected || !$('.admin-main') || section === 'media') return;
+    if (disposed || !container?.isConnected || !$('.admin-main') || ['media','runpod'].includes(section)) return;
     if (dialog.open || writing) {
       deferred = true;
       return;
@@ -194,7 +195,7 @@ export function createAdmin({ api, h, ico, panel, notice, dialog }) {
     else if (section === 'media') media(body);
     else if (section === 'stories') stories(body,profile);
     else if (section === 'dialogs') telegram(body);
-    else if (section === 'runpod') podDemo(body);
+    else if (section === 'runpod') runpod.mount(body);
     else if (section === 'diagnostics') diagnostics(body);
     else body.innerHTML = '<div class="admin-box box"><h2>Нет комментариев</h2><p>Загрузка и публикация комментариев в Telegram отключены.</p></div>';
   }
@@ -616,109 +617,6 @@ export function createAdmin({ api, h, ico, panel, notice, dialog }) {
     };
     picker.focus();
   }
-  // The demo has no API client or persistent storage.
-  function createPodDemo() {
-    const workflows = [
-      { name:'Animator v2.1', file:'animator_v21_OFM.json', icon:'video',
-        steps:['Фото и видео', 'Перенос движения', 'Видео'] },
-      { name:'OFM NSFW', file:'ofm_nsfw_OFM.json', icon:'photo',
-        steps:['Фото и промпт', 'Обработка изображения', 'Фото'] }
-    ];
-    const pods = [
-      { gpu:'RTX 4090', memory:24, rate:0.59 },
-      { gpu:'L40S', memory:48, rate:1.09 },
-      { gpu:'A100', memory:80, rate:1.89 }
-    ];
-    let workflow = workflows[0], pod = pods[1], minutes = 60, running = false;
-    const usd = amount => '$' + amount.toFixed(2);
-    const durations = [15,30,60,120];
-
-    function preview() {
-      panel('ComfyUI · Демо', `<div class="pod-preview">
-        <strong>${workflow.file}</strong>
-        <div class="pod-graph">${workflow.steps.map(step => `<span>${step}</span>`).join(ico('right',16))}</div>
-        <p>Условная схема workflow. В деморежиме редактор и генерация отключены.</p>
-      </div>`);
-    }
-
-    return function draw(body) {
-      body.innerHTML = `<div class="admin-stack">
-        <div class="pod-banner admin-line"><strong>Демо</strong>
-          <span>Цены для примера. Запуск без подключения к Runpod и списаний.</span>
-          <span>API-ключ не подключён</span>
-        </div>
-        <div class="admin-columns">
-          <div class="admin-stack">
-            <section class="admin-box box"><h2>Workflow ComfyUI</h2>
-              <div class="pod-options">${workflows.map((w,i) => `
-                <button data-workflow="${i}" aria-pressed="${w===workflow}">
-                  ${ico(w.icon)}<span>${w.name}<small>${w.file}</small></span>
-                </button>`).join('')}</div>
-            </section>
-            <section class="admin-box box"><h2>Выберите под</h2>
-              <div class="pod-options">${pods.map((p,i) => `
-                <button data-pod="${i}" aria-pressed="${p===pod}">
-                  <span>${p.gpu}<small>${p.memory} ГБ VRAM</small></span>
-                  <span>${usd(p.rate)}/ч</span>
-                </button>`).join('')}</div>
-            </section>
-          </div>
-          <section class="admin-box box pod-summary">
-            <div class="admin-line"><h2>Конфигурация</h2><span role="status"></span></div>
-            <div id="pod-config"></div>
-            <label>Длительность сеанса
-              <select>${durations.map(n => `<option value="${n}" ${n===minutes?'selected':''}>${n} мин</option>`).join('')}</select>
-            </label>
-            <div class="pod-cost" aria-live="polite"></div>
-            <div class="admin-stack" id="pod-actions"></div>
-          </section>
-        </div>
-      </div>`;
-      const select = body.querySelector('select');
-      const choices = body.querySelectorAll('.pod-options button');
-      function update() {
-        for (const button of choices) {
-          const {workflow:i, pod:j} = button.dataset;
-          button.setAttribute('aria-pressed', i !== undefined ? workflows[i]===workflow : pods[j]===pod);
-          button.disabled = running;
-        }
-        select.disabled = running;
-        body.querySelector('[role=status]').textContent = running ? 'Запущен · демо' : 'Остановлен';
-        body.querySelector('#pod-config').innerHTML = `<strong>${pod.gpu} · ${pod.memory} ГБ</strong>
-          <small>Secure Cloud · диск 200 ГБ</small>
-          <strong>${workflow.name}</strong><small>${workflow.file}</small>`;
-        body.querySelector('.pod-cost').innerHTML = `<small>Стоимость GPU за ${minutes} мин</small>
-          <strong>${usd(pod.rate * minutes / 60)}</strong> <span>${usd(pod.rate)}/ч</span>`;
-        const actions = body.querySelector('#pod-actions');
-        actions.innerHTML = running
-          ? `<button class="primary">Открыть ComfyUI · демо ${ico('arrow',16)}</button>
-             <button class="secondary">Остановить под</button>`
-          : `<button class="primary">${ico('play',16)}Запустить под · демо</button>`;
-        actions.querySelector('.primary').onclick = () => {
-          if (!running) {
-            running = true;
-            update();
-            actions.querySelector('.primary').focus();
-          }
-          preview();
-        };
-        if (running) actions.querySelector('.secondary').onclick = () => {
-          running = false;
-          update();
-          actions.querySelector('.primary').focus();
-        };
-      }
-      for (const button of choices) button.onclick = () => {
-        if (button.hasAttribute('data-workflow')) workflow = workflows[button.dataset.workflow];
-        else pod = pods[button.dataset.pod];
-        update();
-      };
-      select.onchange = () => { minutes = Number(select.value); update(); };
-      update();
-    };
-  }
-
-
   function telegram(body) {
     const connected = state.accounts.filter(account => account.telegram);
     body.innerHTML = `<div class="admin-box box"><h2>${connected.length ? 'Telegram подключён' : 'Telegram не подключён'}</h2>

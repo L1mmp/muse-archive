@@ -86,31 +86,83 @@
 .admin-story span { bottom:16%; text-align:center }
 .pod-banner { padding:12px 16px; border-radius:12px; background:color-mix(in srgb,var(--cyan) 8%,var(--surface)); color:var(--cyan); font-size:13px }
 .pod-banner strong { border:1px solid currentColor; border-radius:6px; padding:2px 7px }
-.pod-banner span:last-child { margin-left:auto; font-size:12px }
-.pod-options,.pod-preview { display:grid; gap:8px }
-#admin .pod-options button { width:100%; display:flex; align-items:center; gap:12px; text-align:left; background:var(--surface); padding:12px 14px; border:1px solid var(--line); border-radius:10px; font-weight:550 }
-#admin .pod-options button:hover:not(:disabled) { border-color:var(--hover) }
-#admin .pod-options button[aria-pressed=true] { border-color:var(--iris); opacity:1 }
-.pod-options button::before { content:""; width:12px; height:12px; flex:none; border-radius:50%; border:1px solid var(--hover) }
-.pod-options button[aria-pressed=true]::before { background:var(--iris); border-color:var(--iris); box-shadow:inset 0 0 0 3px var(--surface) }
-.pod-options small { font-weight:400 }
-.pod-options span+span,.pod-summary [role=status] { margin-left:auto; font-size:13px }
-.pod-summary [role=status] { color:var(--cyan) }
+.pod-banner span { flex:1 1 190px }
+#flow-library { margin-top:12px; scroll-margin-top:100px }
+#flow-workspace[hidden],#flow-add[hidden] { display:none }
+.flow-grid { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:14px }
+.flow-card { position:relative; border-radius:15px; border:1px solid var(--line); background:var(--surface); padding:0; text-align:left; overflow:hidden; min-width:0 }
+.flow-card:hover { border-color:var(--hover) }
+#admin .flow-card[aria-pressed=true] { border-color:var(--iris); box-shadow:0 0 0 1px var(--iris); color:var(--text); background:var(--surface) }
+.flow-cover { display:block; height:106px; background:radial-gradient(ellipse at 80% 130%,var(--mid),transparent 80%),linear-gradient(130deg,var(--ink),var(--mid)); color:var(--light) }
+.flow-cover svg { height:100%; width:100% }
+.flow-type,.flow-check { position:absolute; top:12px; background:#10121c8c; color:white; backdrop-filter:blur(8px); font-size:11px; font-weight:550; border-radius:7px; padding:4px 9px; left:12px }
+.flow-check { display:none; right:12px; left:auto; background:#fff; width:24px; height:24px; border-radius:50%; padding:0 }
+[aria-pressed=true] .flow-check { display:block }
+.flow-check::after { content:''; display:block; width:5px; height:10px; transform:rotate(45deg); border:solid #252128; border-width:0 2px 2px 0; margin:4px auto }
+.flow-text { display:grid; gap:4px; padding:16px }
+.flow-text b,.flow-text span { white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
+.flow-text b { font-size:17px; font-weight:620; letter-spacing:-.03em }
+.flow-text span { color:var(--secondary-text); font-size:13px }
+.flow-text small { margin-top:8px; font-weight:500 }
+#flow-details,#flow-editor { scroll-margin-top:100px }
+.flow-description { white-space:pre-wrap }
+.flow-step { border-top:1px solid var(--line); padding-top:16px; display:flex; align-items:baseline; gap:14px }
+.flow-step>span { font:13px var(--mono); color:var(--iris); flex:none; white-space:nowrap }
+.flow-step p { margin-top:6px }
+.flow-form .admin-columns { grid-template-columns:minmax(0,.84fr) minmax(0,1.16fr) }
+.flow-form textarea { resize:vertical; min-height:110px }
+#admin .flow-form .flow-drop { position:relative; display:grid; justify-items:center; align-content:center; text-align:center; gap:14px; padding:24px; min-height:265px; border:1.5px dashed var(--cyan); border-radius:14px; color:var(--cyan); background:color-mix(in srgb,var(--cyan) 5%,var(--surface)); overflow:hidden }
+#admin .flow-form .flow-drop:is(:hover,:focus-within,.drag) { background:color-mix(in srgb,var(--cyan) 12%,var(--surface)); outline:1px solid var(--cyan) }
+.flow-drop strong { font-size:16px; max-width:100%; color:var(--text) }
+.flow-drop input { position:absolute; inset:0; height:100%; cursor:pointer; opacity:0 }
+.flow-actions { justify-content:flex-end; padding-top:16px; border-top:1px solid var(--line) }
+#flow-delete { margin-right:auto; color:var(--iris) }
+.flow-form .admin-error:empty { display:none }
+@media(max-width:740px) {
+  .flow-grid,.flow-form .admin-columns,#flow-columns { grid-template-columns:minmax(0,1fr) }
+  .flow-grid { gap:10px }
+  .flow-card { display:grid; grid-template-columns:26% minmax(0,1fr) }
+  .flow-type { display:none }
+  .flow-text { padding:12px }
+  .flow-text b { font-size:15px }
+  .flow-cover { height:100% }
+  .flow-check { left:12px; top:12px }
+  #admin .flow-form .flow-drop { min-height:180px }
+}
 #pod-config { display:grid; gap:3px }
 #pod-config small+strong { margin-top:10px }
 .pod-cost { border-top:1px solid var(--line); padding-top:16px }
 .pod-cost strong { font-size:32px; letter-spacing:-.04em; font-weight:600 }
 .pod-cost span { color:var(--muted); padding-left:6px }
-#pod-actions { gap:8px }
-#pod-actions button { width:100% }
-.pod-preview { gap:18px; overflow-wrap:anywhere; font-size:14px }
-.pod-graph { display:flex; gap:6px; align-items:center; padding:24px 12px; border-radius:12px; background:radial-gradient(var(--line) 1px,transparent 1px) 0 0/12px 12px var(--bg) }
-.pod-graph span { flex:1; text-align:center; padding:14px 6px; background:var(--surface); border-radius:8px; border:1px solid var(--line); border-top:3px solid var(--cyan); font-size:13px }
-@media(max-width:550px) {
-  .pod-banner span:last-child { margin:0 }
-  .pod-graph { flex-direction:column }
-  .pod-graph svg { transform:rotate(90deg) }
-  .pod-graph span { width:100% }
+#pod-launch { width:100% }
+.pod-metrics { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); padding:20px 0 }
+.pod-metrics div { padding:0 clamp(12px,2vw,24px); display:grid; align-content:space-between; gap:4px }
+.pod-metrics div+div { border-left:1px solid var(--line) }
+.pod-metrics strong { font-size:clamp(18px,2.1vw,28px); letter-spacing:-.04em; font-weight:600; font-variant-numeric:tabular-nums }
+#pod-left { color:var(--cyan) }
+.pod-heading { justify-content:space-between; font-size:16px }
+.pod-heading span { font-size:13px }
+#admin .pod-heading sup { margin-left:6px; font:500 12px Inter,sans-serif; vertical-align:middle }
+.pod-empty { padding:20px; text-align:center; color:var(--secondary-text) }
+#pod-error:empty,.pod-session .admin-line:empty { display:none }
+.pod-runtime { font-size:13px; color:var(--secondary-text); gap:8px 18px; font-variant-numeric:tabular-nums }
+.pod-session summary { cursor:pointer; color:var(--cyan); font-size:13px }
+.pod-session dl { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,170px),1fr)); gap:12px; margin-bottom:0 }
+.pod-session dt { color:var(--muted); font-size:12px }
+.pod-session dd { margin:2px 0 }
+.pod-session [data-stop] { color:var(--iris); margin-left:auto }
+.pod-guide { display:grid; gap:16px; font-size:14px; overflow-wrap:anywhere }
+.pod-guide p,.pod-form p { font-size:14px; line-height:1.55; color:var(--secondary-text); margin-top:6px }
+.pod-guide form { border-top:1px solid var(--line) }
+.pod-guide button { margin-top:10px }
+#pod-files { scroll-margin-top:100px }
+#pod-files [role=status] { color:var(--cyan) }
+.pod-form .formfoot { gap:8px; flex-wrap:wrap }
+@media(max-width:600px) {
+  .pod-banner>button { flex:auto }
+  .pod-metrics { grid-template-columns:repeat(2,minmax(0,1fr)); gap:14px 0; padding:14px 0 }
+  .pod-metrics div:last-child { grid-column:1/-1; border:none }
+  .pod-session [data-stop] { margin-left:0 }
 }
 
 @media(min-width:950px) {

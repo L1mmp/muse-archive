@@ -69,7 +69,7 @@ test('both archive accounts can queue a fixed update and monitor it across resta
     await rm(directory, { recursive: true, force: true });
   });
   await mkdir(path.join(directory, 'public'), { recursive: true });
-  await Promise.all(['server.py', 'admin.py', 'accounts.py', 'archive.py', 'common.py', 'board.py', 'feed.py', 'metadata.py', 'updates.py', 'Instagram-launch-checklist.md'].map(file => copyFile(path.join(root, file), path.join(directory, file))));
+  await Promise.all(['server.py', 'runpod.py', 'admin.py', 'accounts.py', 'archive.py', 'common.py', 'board.py', 'feed.py', 'metadata.py', 'updates.py', 'Instagram-launch-checklist.md'].map(file => copyFile(path.join(root, file), path.join(directory, file))));
   await writeFile(versionFile, originalVersion + '\n');
   execFileSync(python, [...serverArgs, '--init-accounts'], { cwd: root, env, stdio: 'pipe' });
   archive = await startArchive(directory, env);

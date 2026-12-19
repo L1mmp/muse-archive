@@ -1,0 +1,387 @@
+"""Runpod REST v2. Shared credentials stay in server memory."""
+import asyncio
+import base64
+import json
+import math
+import re
+import time
+import zlib
+from urllib.parse import quote, unquote, urlsplit
+
+import aiohttp
+
+from common import ROOT, Problem, require, timestamp, uid
+
+IMAGE = "jkhlk/comfyui-ready@sha256:0a90793be6dd28c730e97d1a6c2bd77f2a331ddf64a84c24a7c78b900cf6d456"
+WORKFLOWS = {"animator_v21": 48, "animator_v25": 48, "ofm_nsfw": 24}
+CUDA = "12.8"
+
+
+def encode_graph(graph):
+    require(isinstance(graph, dict) and isinstance(graph.get("nodes"), list) and graph["nodes"]
+            and all(isinstance(n, dict) and isinstance(n.get("type"), str) for n in graph["nodes"]),
+            "Выберите JSON графа ComfyUI с узлами, экспортированный через «Сохранить».")
+    encoded = base64.b64encode(zlib.compress(json.dumps(graph, ensure_ascii=False).encode())).decode()
+    require(len(encoded) <= 800000, "Граф слишком большой.")
+    return encoded
+
+
+class Library:
+    def __init__(self, db):
+        self.db = db
+        db.execute("""CREATE TABLE IF NOT EXISTS comfy_workflows (
+            id TEXT PRIMARY KEY, login TEXT NOT NULL, title TEXT NOT NULL, description TEXT NOT NULL,
+            filename TEXT NOT NULL, memory INTEGER NOT NULL, profile TEXT NOT NULL, graph TEXT NOT NULL
+        ) STRICT""")
+
+    def list(self):
+        rows = self.db.execute("""SELECT id,title AS name,description,filename AS file,memory,profile
+                                  FROM comfy_workflows ORDER BY rowid DESC""")
+        return [dict(row) for row in rows]
+
+    def get(self, ident):
+        require(isinstance(ident, str))
+        row = self.db.execute("SELECT * FROM comfy_workflows WHERE id=?", (ident,)).fetchone()
+        require(row, "Флоу не найден в общей библиотеке.", 404)
+        return row
+
+    def change(self, login, data):
+        ident = data.get("id")
+        previous = self.get(ident) if ident is not None else None
+        with self.db:
+            if data["action"] == "deleteFlow":
+                require(previous and data.get("confirm") is True)
+                self.db.execute("DELETE FROM comfy_workflows WHERE id=?", (ident,))
+                return {"flows": self.list()}
+            title, description = data.get("name"), data.get("description")
+            memory, profile = data.get("memory"), data.get("profile")
+            require(isinstance(title, str) and 0 < len(title.strip()) <= 80 and
+                    isinstance(description, str) and len(description) <= 6000, "Проверьте название и описание.")
+            require(isinstance(profile, str) and (not profile or profile in WORKFLOWS))
+            require(type(memory) is int and WORKFLOWS.get(profile, 1) <= memory <= 256,
+                    "Проверьте минимальный объём видеопамяти для профиля.")
+            if previous and "graph" not in data:
+                graph, filename = previous["graph"], previous["filename"]
+            else:
+                graph = encode_graph(data.get("graph"))
+                filename = data.get("file")
+                require(isinstance(filename, str) and filename.lower().endswith(".json") and len(filename)<=255)
+            ident = ident or uid()
+            self.db.execute("""INSERT OR REPLACE INTO comfy_workflows
+                (id,login,title,description,filename,memory,profile,graph) VALUES (?,?,?,?,?,?,?,?)""",
+                (ident, login, title.strip(), description.strip(), filename, memory, profile, graph))
+        return {"flows": self.list(), "id": ident}
+
+
+def amount(value):
+    return value if type(value) in (int, float) and math.isfinite(value) else None
+
+
+def pod_info(pod):
+    # Never forward environment, SSH configuration, logs or complete provider responses.
+    ident = pod.get("id")
+    require(isinstance(ident, str) and re.fullmatch("[a-zA-Z0-9-]+", ident), "Нет ID пода.", 502)
+    gpu = pod.get("gpu") or {}
+    flow = (pod.get("env") or {}).get("WORKFLOW_ID", "")
+    return {
+        "id": ident, "name": pod.get("name") or ident, "status": pod.get("status"),
+        "workflow": flow if flow in WORKFLOWS else None,
+        "rate": amount(pod.get("cost")), "gpu": gpu.get("id"), "count": gpu.get("count"),
+        "region": pod.get("dataCenterId"), "cloud": pod.get("cloud"), "cuda": pod.get("cudaVersion"),
+        "disk": pod.get("disk"), "image": pod.get("image", "").split("@")[0],
+        "startedAt": pod.get("startedAt"), "stopAt": pod.get("stopAt"),
+        "uptime": amount((pod.get("runtime") or {}).get("uptime")),
+        "canStop": "stop" in (pod.get("actions") or []) and not pod.get("locked"),
+        "comfy": "8188/http" in (pod.get("ports") or []),
+    }
+
+
+def hub_file(value):
+    require(isinstance(value, str) and len(value) <= 1024)
+    try:
+        url = urlsplit(value.strip())
+    except ValueError:
+        raise Problem(400, "Проверьте ссылку Hugging Face.") from None
+    parts = unquote(url.path).split("/")
+    require(url.scheme == "https" and url.netloc == "huggingface.co"
+            and not url.fragment and url.query in ("", "download=true", "download=1")
+            and len(parts) >= 6 and parts[3] in ("blob", "resolve")
+            and all(re.fullmatch(r"[\w .()+-]{1,140}", p) and p.strip(" .") for p in parts[1:])
+            and parts[-1].lower().endswith(".safetensors"),
+            "Укажите ссылку на файл .safetensors на huggingface.co без токена в URL.")
+    parts[3] = "resolve"
+    return "https://huggingface.co" + quote("/".join(parts)), parts[-1]
+
+
+async def hub_request(token, url=None):
+    headers = {"Authorization": "Bearer " + token}
+    try:
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=15)) as http:
+            async with http.get(url or "https://huggingface.co/api/whoami-v2", headers=headers,
+                                allow_redirects=False) as response:
+                require(response.status not in (401, 403, 404),
+                        "Hugging Face отклонил запрос. Проверьте токен, ссылку и доступ к модели.", 403)
+                if url is None:
+                    require(response.status == 200, "Нет ответа от Hugging Face.", 502)
+                    user = (await response.json()).get("name")
+                    require(isinstance(user, str) and user, "Не удалось определить аккаунт.", 502)
+                    return user
+                location = response.headers.get("Location", "")
+                dest = urlsplit(location)
+                require(response.status in (301, 302, 303, 307, 308) and dest.scheme == "https"
+                        and (dest.hostname or "").endswith((".hf.co", ".huggingface.co"))
+                        and not dest.username and token not in location and len(location) <= 4096,
+                        "Hugging Face не выдал временную ссылку на файл модели.", 502)
+                return location
+    except (aiohttp.ClientError, TimeoutError, ValueError):
+        raise Problem(502, "Не удалось связаться с Hugging Face.") from None
+
+
+class Client:
+    def __init__(self, key):
+        self.key = key
+        self.id = uid()
+        self.lock = asyncio.Lock()
+        self.jobs = {}
+        self.last_create = None
+        self.transfers = {}
+        self.tasks = set()
+
+    async def call(self, path, payload=None, *, params=None, request_id=None):
+        headers = {"Authorization": "Bearer " + self.key}
+        if request_id:
+            headers["Idempotency-Key"] = request_id
+        try:
+            async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=30)) as client:
+                async with client.request("GET" if payload is None else "POST",
+                                          "https://api.runpod.io/v2/" + path, params=params,
+                                          headers=headers, json=payload, allow_redirects=False) as response:
+                    if response.status in (401, 403):
+                        raise Problem(403, "Runpod отклонил ключ или не хватает прав для этого действия.")
+                    if response.status == 429:
+                        raise Problem(429, "Лимит Runpod. Повторите через минуту.")
+                    require(200 <= response.status < 300,
+                            f"Runpod вернул HTTP {response.status}. Обновите список подов.", 502)
+                    result = await response.json()
+                    require(isinstance(result, dict), "Некорректный ответ Runpod.", 502)
+                    return result
+        except (aiohttp.ClientError, TimeoutError, ValueError):
+            raise Problem(502, "Нет ответа Runpod. Перед повторным запуском обновите список подов.") from None
+
+    async def rows(self, path, key, **params):
+        rows = {}
+        cursors = set()
+        while True:
+            page = await self.call(path, params=dict(params, limit=100))
+            require(isinstance(page.get(key), list), "Некорректный список Runpod.", 502)
+            for row in page[key]:
+                rows[row["id"]] = row
+            pagination = page.get("pagination") or {}
+            if not pagination.get("hasNextPage"):
+                return list(rows.values())
+            cursor = pagination.get("nextCursor")
+            require(cursor and cursor not in cursors, "Не удалось получить все страницы Runpod.", 502)
+            cursors.add(cursor)
+            params["cursor"] = cursor
+
+    async def catalog(self):
+        rows = await self.rows("catalog/gpus", "gpus", include="AVAILABILITY", product="POD",
+                               cloud="SECURE", minCudaVersion=CUDA, count=1)
+        result = []
+        for row in rows:
+            rate = amount((row.get("price") or {}).get("secure"))
+            if (row.get("manufacturer") == "NVIDIA" and row.get("secure") and rate and rate > 0
+                    and (row.get("memory") or 0) > 0 and row.get("availability") in ("LOW", "MEDIUM", "HIGH")):
+                result.append({"id": row["id"], "gpu": row["name"], "memory": row["memory"], "rate": rate})
+        return sorted(result, key=lambda g: g["rate"])
+
+    async def snapshot(self, catalog):
+        pods = await self.rows("pods", "pods")
+        result = {"connection": self.id, "pods": [pod_info(p) for p in pods if p["status"] != "TERMINATED"]}
+        for pod in result["pods"]:
+            pod.update(self.transfers.get(pod["id"], {}))
+        try:
+            balance = await self.call("billing/balance")
+            result.update(balance=amount(balance.get("balanceAmount")), billing=balance.get("billingMode"))
+        except Problem as error:
+            result["billingError"] = str(error)
+        if catalog:
+            try:
+                result["gpus"] = await self.catalog()
+            except Problem as error:
+                result.update(gpus=[], catalogError=str(error))
+        return result
+
+    async def create(self, data, check, custom):
+        flow, minutes = data.get("workflow"), data.get("minutes")
+        profile = custom["profile"] if custom else flow
+        memory = custom["memory"] if custom else WORKFLOWS[flow]
+        require(minutes is None or type(minutes) is int and 1 <= minutes <= 1440)
+        nonce = data.get("requestId")
+        require(isinstance(nonce, str) and re.fullmatch("[a-f0-9-]{36}", nonce))
+        if self.last_create and self.last_create[0] == nonce:
+            payload = self.last_create[1]
+        else:
+            gpu = next((g for g in await self.catalog() if g["id"] == data.get("gpu")), None)
+            require(gpu and gpu["memory"] >= memory and gpu["rate"] == amount(data.get("rate")),
+                    "Тариф или доступность GPU изменились. Обновите список и подтвердите заново.", 409)
+            payload = {"name": "muse-" + (flow[:8] if custom else flow), "image": IMAGE, "cloud": "SECURE", "disk": 200,
+                       "gpu": {"id": gpu["id"], "count": 1, "minCudaVersion": CUDA},
+                       "ports": ["8188/http"], "env": {"WORKFLOW_ID": profile} if profile else {}}
+            if minutes:
+                payload["stopAt"] = timestamp(time.time() + minutes * 60)
+            self.last_create = (nonce, payload)
+        check()
+        pod = pod_info(await self.call("pods", payload, request_id=nonce))
+        if custom:
+            ident = pod["id"]
+            if ident not in self.transfers:
+                self.transfers[ident] = {"workflow": flow, "transfer": "waiting"}
+                task = asyncio.create_task(self.install(ident, custom["graph"]))
+                self.tasks.add(task)
+                task.add_done_callback(self.tasks.discard)
+            pod.update(self.transfers[ident])
+        return pod
+
+    async def install(self, ident, encoded):
+        state = self.transfers[ident]
+        for _ in range(40):
+            try:
+                pod = await self.call("pods/" + ident)
+                if pod["status"] in ("ERROR", "TERMINATED", "EXITED"):
+                    break
+                if pod["status"] == "RUNNING":
+                    state["filename"] = await self.write_graph(ident, encoded)
+                    state["transfer"] = "done"
+                    return
+            except Problem as error:
+                if error.status == 403:
+                    break
+            await asyncio.sleep(15)
+        state["transfer"] = "error"
+
+    async def execute(self, ident, args):
+        result = await self.call(f"pods/{ident}/exec", {"command": ["python3", "-c", *args], "timeoutSeconds": 12})
+        require(result.get("exitCode") == 0 and not result.get("timedOut"),
+                "Не удалось выполнить операцию. Проверьте готовность ComfyUI и права ключа.", 502)
+        return result.get("stdout", "").strip()
+
+    async def write_graph(self, ident, encoded):
+        filename = "Muse-" + uid()[:8] + ".json"
+        await self.execute(ident, [
+            "import sys,base64,zlib,pathlib; p=pathlib.Path('/workspace/ComfyUI/user/default/workflows'); "
+            "p.mkdir(exist_ok=True,parents=True); "
+            "p.joinpath(sys.argv[1]).open('xb').write(zlib.decompress(base64.b64decode(''.join(sys.argv[2:]))))",
+            filename, *[encoded[i:i+4000] for i in range(0, len(encoded), 4000)]])
+        return filename
+
+    async def upload(self, ident, data, hf_token, check):
+        if data["action"] == "graph":
+            return {"filename": await self.write_graph(ident, encode_graph(data.get("graph")))}
+
+        url, filename = hub_file(data.get("url"))
+        if hf_token:
+            url = await hub_request(hf_token, url)
+        check()
+        job = uid()
+        worker = (ROOT / "pod_lora.py").read_text(encoding="utf-8")
+        await self.execute(ident, [
+            "import subprocess as sp,sys; sp.Popen([sys.executable,'-c',*sys.argv[1:]],"
+            "stdin=sp.DEVNULL,stdout=sp.DEVNULL,stderr=sp.DEVNULL,start_new_session=True)",
+            worker, url, filename, job])
+        self.jobs[job] = ident
+        return {"job": job, "filename": filename}
+
+    async def action(self, data, check, hf_token):
+        action = data.get("action")
+        ident = data.get("id")
+        require(isinstance(ident, str) and re.fullmatch("[a-zA-Z0-9-]{1,80}", ident))
+        if action == "progress":
+            job = data.get("job")
+            require(isinstance(job, str) and self.jobs.get(job) == ident)
+            status = await self.execute(ident, [
+                "from pathlib import Path; import sys; f=Path('/tmp/muse-'+sys.argv[1]); "
+                "print(f.read_text() if f.exists() else '0')", job])
+            require(status in ("done", "error", "exists") or re.fullmatch("[0-9]{0,12}", status),
+                    "Нет статуса загрузки.", 502)
+            return {"status": status or "0"}
+        require(action in ("stop", "lora", "graph"))
+        pod = pod_info(await self.call("pods/" + ident))
+        require(pod["id"] == ident, "Под изменился. Обновите список.", 409)
+        check()
+        if action == "stop":
+            require(pod["canStop"] and data.get("startedAt") == pod["startedAt"],
+                    "Статус изменился. Обновите список.", 409)
+            return pod_info(await self.call(f"pods/{ident}/action", {"action": "stop"}))
+        require(pod["status"] == "RUNNING" and pod["comfy"], "Дождитесь запуска пода ComfyUI.", 409)
+        return await self.upload(ident, data, hf_token, check)
+
+
+class Runpod:
+    def __init__(self, db):
+        self.library = Library(db)
+        self.client = None
+        self.hf_token = self.hub = None
+
+    async def handle(self, data, check, login):
+        action = data.get("action")
+        if action in ("saveFlow", "deleteFlow"):
+            return self.library.change(login, data)
+        if action == "library":
+            return {"flows": self.library.list()}
+        client = self.client
+        if action == "hubConnect":
+            token = data.get("key")
+            require(isinstance(token, str) and re.fullmatch("hf_[A-Za-z0-9_-]{8,500}", token),
+                    "Проверьте токен Hugging Face.")
+            name = await hub_request(token)
+            check()
+            require(self.hub is None, "Hugging Face уже подключён. Обновите страницу.", 409)
+            self.hf_token, self.hub = token, name
+            return {"hub": name}
+        if action == "hubDisconnect":
+            require(self.hub and data.get("hub") == self.hub, "Подключение изменилось.", 409)
+            self.hf_token = self.hub = None
+            return {"hub": None}
+        if action == "connect":
+            key = data.get("key")
+            require(isinstance(key, str) and re.fullmatch(r"[!-~]{12,512}", key), "Проверьте API-ключ Runpod.")
+            new = Client(key)
+            state = await new.snapshot(True)
+            check()
+            require(self.client is None, "Runpod уже подключён. Обновите страницу.", 409)
+            self.client = new
+            return dict(state, hub=self.hub)
+        if action == "state" and client is None:
+            return {"connection": None, "hub": self.hub}
+        require(client and (action == "state" or data.get("connection") == client.id),
+                "Подключение изменилось или истекло. Обновите страницу.", 409)
+        if action == "disconnect":
+            require(not client.lock.locked(), "Дождитесь окончания операции с подом.", 409)
+            for task in client.tasks:
+                task.cancel()
+            self.client = None
+            return {"connection": None, "hub": self.hub}
+        if action == "state":
+            try:
+                state = await client.snapshot(data.get("catalog") is True or data.get("connection") != client.id)
+            except Problem as error:
+                return {"connection": client.id, "hub": self.hub, "error": str(error)}
+            check()
+            require(self.client is client, "Подключение изменилось. Обновите страницу.", 409)
+            return dict(state, hub=self.hub)
+
+        def current():
+            check()
+            require(self.client is client, "Подключение изменилось.", 409)
+
+        async with client.lock:
+            current()
+            if action != "progress":
+                require(data.get("confirm") is True, "Подтвердите действие.")
+            if action == "create":
+                flow = data.get("workflow")
+                require(isinstance(flow, str))
+                custom = None if flow in WORKFLOWS else self.library.get(flow)
+                return await client.create(data, current, custom)
+            return await client.action(data, current, self.hf_token)
