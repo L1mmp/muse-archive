@@ -422,7 +422,8 @@ export function planner({root,plan,data,h,ico,call,launch}) {
     const preferences=!memory.validity.valid||!budget.validity.valid?'Проверьте параметры подбора GPU.':
       gpu && memory.valueAsNumber>gpu.memory?'У выбранной карты меньше VRAM, чем вы указали. Подберите другую карту.':
       budget.valueAsNumber<total?'Стоимость пода с диском превышает бюджет. Подберите другую карту или измените бюджет.':'';
-    const error=cpu?'Для запуска переключитесь на GPU.':!gpu?'Выберите доступный GPU.':
+    const limit=data.pods.filter(p=>['PROVISIONING','STARTING','RUNNING'].includes(p.status)).length+(data.pending||0)>=(data.maxActive||2);
+    const error=data.initializing||data.sessionsLoading?'Проверяем активные сеансы…':limit?'Лимит Muse — 2 пода. Выключите один из активных сеансов.':cpu?'Для запуска переключитесь на GPU.':!gpu?'Выберите доступный GPU.':
       missingCenter?'Выберите доступный дата-центр.':plan.volume&&volume?.dataCenter!==center?'Выберите сетевой диск заново.':
       !plan.name.trim()?'Укажите имя пода.':!disk.validity.valid?'Укажите размер диска в целых ГБ.':preferences;
     for (const button of scope.querySelectorAll('[data-gpu]'))
@@ -460,5 +461,5 @@ export function planner({root,plan,data,h,ico,call,launch}) {
         name:plan.name.trim(),template,count,disk:plan.disk,diskPrice:diskPrice??undefined,center,volume:plan.volume}});
   }
 
-  return {configure,checkout,get loading(){return loading;}};
+  return {configure,checkout,placement,get loading(){return loading;}};
 }

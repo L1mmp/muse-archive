@@ -187,6 +187,72 @@ class RunpodTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(Problem):
             await self.request("stop", **auth, id="testpod", startedAt=POD["startedAt"])
 
+    async def test_partial_state_is_local_and_sections_are_independent(self):
+        auth = await self.connect()
+        self.requests.clear()
+        info = await self.request("state", partial=True, **auth)
+        self.assertTrue(info["partial"])
+        self.assertEqual(self.requests, [])
+        self.assertEqual((await self.request("sessions", **auth))["maxActive"], 2)
+        self.assertTrue(all(path == "pods" for path, *_ in self.requests))
+        self.assertEqual((await self.request("balance", **auth))["balance"], 11.5)
+        self.assertTrue((await self.request("locations", **auth))["locations"][0]["gdpr"])
+        self.assertEqual((await self.request("volumes", **auth))["volumes"][0]["size"], 50)
+
+    async def test_ambiguous_request_reserves_slot_and_fails_closed(self):
+        auth = await self.connect()
+        args = dict(auth, workflow="ofm_nsfw", gpu="L40S", rate=1.09)
+        writes = []
+        async def uncertain(path, payload=None, **kw):
+            if path == "pods" and payload:
+                writes.append(payload)
+                raise Problem(502, "HTTP 400")
+            return await self.api(path, payload, **kw)
+        with patch.object(self.provider.client, "call", side_effect=uncertain), patch("runpod.asyncio.sleep"):
+            for name in ("studio", "studio", "different"):
+                with self.assertRaises(Problem):
+                    await self.request("create", **args, name=name, requestId=uid())
+            self.assertEqual(len(writes), 1)
+            self.assertEqual((await self.request("sessions", **auth))["pending"], 1)
+
+    async def test_create_resolves_http_400_when_pod_appears_and_reuses_it(self):
+        auth = await self.connect()
+        args = dict(auth, workflow="ofm_nsfw", gpu="L40S", rate=1.09, requestId=uid())
+        live = []
+        writes = []
+        async def late(path, payload=None, **kw):
+            if path != "pods":
+                return await self.api(path, payload, **kw)
+            if payload is None:
+                return {"pods": live}
+            writes.append(payload)
+            live.append(dict(POD, id="late", env=payload["env"], name=payload["name"]))
+            raise Problem(502, "Runpod вернул HTTP 400. Обновите список подов.")
+        with patch.object(self.provider.client, "call", side_effect=late):
+            result = await self.request("create", **args)
+            self.assertEqual(result["id"], "late")
+            again = await self.request("create", **dict(args, requestId=uid()))
+            self.assertEqual(again["id"], "late")
+            self.assertEqual(len(writes), 1)
+
+    async def test_two_slots_shared_between_logins_include_starting_and_unlisted(self):
+        auth = await self.connect()
+        args = dict(auth, workflow="ofm_nsfw", gpu="L40S", rate=1.09)
+        pending = dict(POD, id="first", status="PROVISIONING")
+        writes = []
+        async def lag(path, payload=None, **kw):
+            if path != "pods":
+                return await self.api(path, payload, **kw)
+            if not payload:
+                return {"pods": [pending, dict(POD, id="old", status="EXITED")]}
+            writes.append(payload)
+            return dict(POD, id="second", name=payload["name"], env=payload["env"])
+        with patch.object(self.provider.client, "call", side_effect=lag):
+            results = await asyncio.gather(*(self.request("create", user=k, name=k, requestId=uid(), **args)
+                                             for k in ("first", "second")), return_exceptions=True)
+            self.assertEqual(len(writes), 1)
+            self.assertEqual(sum(isinstance(r, Problem) and r.status == 409 for r in results), 1)
+
     async def test_create_rechecks_price_and_confirmation_and_uses_optional_deadline(self):
         auth = await self.connect()
         args = dict(auth, workflow="ofm_nsfw", gpu="L40S", rate=1.09, requestId=uid())
@@ -197,14 +263,16 @@ class RunpodTests(unittest.IsolatedAsyncioTestCase):
         await self.request("create", **args)
         payload = self.requests[-1][1]
         self.assertNotIn("stopAt", payload)
-        self.assertEqual(payload["env"], {"WORKFLOW_ID": "ofm_nsfw"})
+        self.assertEqual(payload["env"]["WORKFLOW_ID"], "ofm_nsfw")
+        self.assertEqual(payload["env"]["MUSE_LAUNCH_ID"], args["requestId"])
         self.assertEqual(payload["ports"], ["8188/http"])
         limited = dict(args, requestId=uid(), minutes=30)
         await self.request("create", **limited)
         self.assertIn("stopAt", self.requests[-1][1])
-        previous = self.requests[-1]
-        await self.request("create", **limited)
-        self.assertEqual(self.requests[-1], previous)
+        previous = sum(path=="pods" and bool(body) for path, body, *_ in self.requests)
+        result = await self.request("create", **limited)
+        self.assertTrue(result["duplicate"])
+        self.assertEqual(sum(path=="pods" and bool(body) for path, body, *_ in self.requests), previous)
 
     async def test_region_volume_and_template_are_checked_before_paid_launch(self):
         auth = await self.connect()

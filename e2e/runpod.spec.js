@@ -210,7 +210,7 @@ test('Mock API supports connected sessions, balance, ComfyUI, LoRA and stop', as
   await page.keyboard.press('Escape');
   await page.locator('[data-stop]').click();
   await dialog.locator('.primary').click();
-  await expect(page.locator('#pod-count')).toHaveText('Активно · 0');
+  await expect(page.locator('#pod-count')).toHaveText('Активно · 0 / 2');
   expect(calls.find(c=>c.action==='stop')).toMatchObject({id:pod.id,confirm:true,connection:'mock'});
 });
 test('Inline library stores a workflow, escapes text and supports editing and deletion', async ({page})=>{
@@ -266,7 +266,46 @@ test('Two OFM tabs use transferred names and activate the selected graph',async 
   await page.locator('#pod-launch').click();
   await expect(page.getByRole('dialog')).toContainText('animator_v21_OFM.json, ofm_nsfw_OFM.json');
   await page.getByRole('button',{name:'Создать платный под'}).click();
-  await expect(page.locator('.pod-session a')).toHaveAttribute('href',
+  await expect(page.getByRole('link',{name:'Открыть граф'})).toHaveAttribute('href',
     'https://mocknew-8188.proxy.runpod.net/?wfs=animator_v21,ofm_nsfw&active=1&_t=12345');
   expect(requests.find(r=>r.action==='create')).toMatchObject({workflow:'ofm_nsfw',bundle:true,attach:true});
+});
+
+test('Session list, local workflows and GPU selection work while billing and volumes are pending',async ({page})=>{
+  let finish;
+  const delayed=new Promise(resolve=>{finish=resolve;});
+  const pod={name:'live',id:'current',status:'RUNNING',canStop:true};
+  await page.route('**/api/admin/runpod',async route=>{
+    const {action}=route.request().postDataJSON();
+    if (['balance','volumes'].includes(action)) await delayed;
+    const answers={state:{connection:'mock',partial:true},library:{flows:[]},
+      sessions:{pods:[pod],maxActive:2},balance:{balance:10,billing:'PREPAID'},
+      catalog:{gpus:[{id:'one',gpu:'A40',rate:.59,memory:48,stock:'HIGH'}]},
+      locations:{locations:[]},volumes:{volumes:[]}};
+    await route.fulfill({json:answers[action]});
+  });
+  await open(page);
+  try {
+    await expect(page.locator('[data-workflow]')).toHaveCount(3);
+    await expect(page.locator('[data-stop]')).toBeEnabled();
+    await expect(page.locator('[data-gpu="one"]')).toBeVisible();
+    await expect(page.locator('#pod-note')).toContainText('Загружаем баланс');
+    await page.locator('#pod-name').fill('keep-this-name');
+  } finally {finish();}
+  await expect(page.locator('#pod-balance')).toHaveText('$10.00');
+  await expect(page.locator('#pod-name')).toHaveValue('keep-this-name');
+});
+
+test('Two active sessions block a third launch in demo',async ({page})=>{
+  await open(page);
+  await page.locator('#pod-launch').click();
+  await page.locator('#pod-launch').click();
+  await expect(page.locator('.pod-session')).toHaveCount(1);
+  await page.locator('#pod-name').fill('second');
+  await page.locator('#pod-launch').click();
+  await expect(page.locator('#pod-count')).toHaveText('Активно · 2 / 2');
+  await expect(page.locator('#pod-launch')).toBeDisabled();
+  await page.locator('[data-stop]').first().click();
+  await page.getByRole('button',{name:'Выключить под'}).click();
+  await expect(page.locator('#pod-launch')).toBeEnabled();
 });

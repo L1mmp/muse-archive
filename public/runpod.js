@@ -87,7 +87,8 @@ export function createRunpod({api,h,ico,panel,dialog,notice}) {
     clearInterval(polling);
     busy = false;
     root = body;
-    root.innerHTML = '<div role="status">Загрузка сеансов…</div>';
+    if (!data) data={initializing:true,connection:null,pods:[],gpus:[],gpusError:'Загрузка GPU…'};
+    render();
     refresh(true);
     ticker = setInterval(()=>{
       if (!body.isConnected) {
@@ -100,72 +101,135 @@ export function createRunpod({api,h,ico,panel,dialog,notice}) {
     },30000);
   }
 
+  let revision=0;
+  function mergePods(result) {
+    for (const p of result.pods) {
+      const prior=data.pods.find(old=>old.id===p.id && old.startedAt===p.startedAt);
+      if (prior && p.status==='RUNNING' && p.comfy) {
+        p.editor=prior.editor;
+        p.checkedAt=prior.checkedAt;
+        p.checkFailed=prior.checkFailed;
+        p.containerPending=prior.containerPending;
+      }
+    }
+    data.pods=result.pods;
+    data.pending=result.pending||0;
+    data.maxActive=result.maxActive||2;
+    data.sessionsLoading=false;
+    data.error=null;
+  }
+
+  function showStatus() {
+    const badge=$('.rp-indicator');
+    badge.classList.toggle('on',!!data.connection&&!data.error);
+    badge.textContent=data.initializing?'Проверяем подключение…':data.connection?
+      (data.error?'Ошибка соединения':'Runpod подключён'):'Демо без списаний';
+    $('#pod-error').textContent=data.error||'';
+    $('#pod-hub').textContent=hubLabel();
+    $('#pod-key').disabled=!!data.initializing;
+    $('#pod-hub').disabled=!!data.initializing;
+    $('#pod-count').textContent=data.initializing||data.sessionsLoading?'Загрузка сеансов…':
+      'Активно · '+data.pods.filter(active).length+' / '+(data.maxActive||2)+(data.pending?' · проверяем запуск':'');
+    $('#pod-library-status').textContent=data.libraryError||'';
+    $('#pod-library-status').hidden=!data.libraryError;
+    controls.checkout();
+    tick();
+  }
+
+  async function loadPart(action,version) {
+    const target=root, source=data;
+    const params={template:plan.template,count:plan.count};
+    const valid=()=>target===root && target.isConnected && source===data && revision===version;
+    const key=action==='catalog'?'gpus':action;
+    const gpuChanged=()=>action==='catalog'&&(controls.loading||plan.template!==params.template||plan.count!==params.count);
+    try {
+      const result=await call(action,action==='catalog'?params:{});
+      if (!valid()||gpuChanged()) return;
+      if (action==='sessions') mergePods(result);
+      else if (action==='balance') {
+        data.balance=result.balance;
+        data.billing=result.billing;
+        data.billingError=null;
+        updated=Date.now();
+      } else {
+        data[key]=result[key];
+        data[key+'Error']=null;
+      }
+    } catch (e) {
+      if (!valid()||gpuChanged()) return;
+      if (action==='sessions') {
+        data.error=e.message+' Обновите список перед запуском.';
+        data.sessionsLoading=false;
+      } else if (action==='balance') data.billingError=e.message;
+      else data[key+'Error']=e.message;
+    }
+    if (action==='sessions') renderSessions();
+    else if (action==='catalog') controls.configure(flow);
+    else if (action!=='balance') controls.placement();
+    showStatus();
+  }
+
+  function loadExternal(catalog,version,includeSessions=true) {
+    if (includeSessions) loadPart('sessions',version);
+    loadPart('balance',version);
+    if (catalog) for (const action of ['catalog','locations','volumes']) loadPart(action,version);
+  }
+
   async function refresh(catalog) {
     if (busy || controls?.loading) return;
     if (catalog && $('.flow-form')) return notice('Сначала завершите редактирование флоу.');
-    const target = root;
-    busy = true;
+    const target=root, version=++revision;
+    const valid=()=>target===root && target.isConnected && version===revision;
+    if (catalog) {
+      call('library').then(library=>{
+        if (!valid()||$('.flow-form')) return;
+        setFlows(library.flows,flow.id,library.bundled);
+        data.libraryError=null;
+        render();
+      }).catch(e=>{
+        if (valid()) {
+          data.libraryError='Библиотека не обновилась. '+e.message;
+          showStatus();
+        }
+      });
+    }
     try {
-      const [result,library] = await Promise.all([call('state',{catalog,template:plan.template,count:plan.count}),catalog && call('library')]);
-      if (target !== root || !root.isConnected) return;
-      if (library) setFlows(library.flows,flow.id,library.bundled);
-      if (data && result.connection!==data.connection) {
-        if ($('.flow-form')) {
-          $('#pod-error').textContent = 'Общее подключение изменилось. Обновите список после сохранения флоу.';
-          return;
+      const result=await call('state',{partial:true,catalog,template:plan.template,count:plan.count});
+      if (!valid()) return;
+      const changed=data.initializing||result.connection!==data.connection;
+      if (changed && $('.flow-form')) {
+        data.error='Общее подключение изменилось. Обновите список после сохранения флоу.';
+        return showStatus();
+      }
+      if (changed) {
+        pendingLaunch=null;
+        if (!result.connection && data.connection) notice('Runpod отключён. Активные поды не выключены.');
+        const libraryError=data.libraryError;
+        if (!result.connection) {
+          plan=initialPlan();
+          data=demo(result.hub,plan);
+          updated=Date.now();
+        } else {
+          data={pods:[],gpus:[],sessionsLoading:true,connection:result.connection,
+            gpusError:'Загрузка GPU…',locationsError:'Загрузка площадок…',volumesError:'Загрузка дисков…'};
         }
-        pendingLaunch = null;
-        catalog = true;
+        data.libraryError=libraryError;
       }
-      if (!result.connection && data?.connection) {
-        data = null;
-        catalog = true;
-        notice('Runpod отключён. Активные поды не выключены.');
+      data.hub=result.hub;
+      data.partial=!!result.partial;
+      if (result.connection && !result.partial) {
+        if (result.pods) mergePods(result);
+        Object.assign(data,result,{billingError:result.billingError,error:result.error});
+        updated=Date.now();
       }
-      if (result.connection) {
-        const previous = data?.connection===result.connection ? data : {pods:[],gpus:[]};
-        for (const p of result.pods||[]) {
-          const prior=previous.pods.find(old=>old.id===p.id && old.startedAt===p.startedAt);
-          if (prior && p.status==='RUNNING' && p.comfy) {
-            p.editor=prior.editor;
-            p.checkedAt=prior.checkedAt;
-            p.checkFailed=prior.checkFailed;
-          }
-        }
-        data = Object.assign(previous,result,{error:result.error,billingError:result.billingError});
-        if (!result.error) {
-          updated = Date.now();
-          if (!Number.isFinite(result.balance)) data.balance = null;
-          if (result.gpus) {
-            for (const key of ['gpusError','locationsError','volumesError']) data[key]=result[key];
-          }
-        }
-      } else if (!data || data.connection) {
-        plan = initialPlan();
-        data = demo(result.hub,plan);
-        updated = Date.now();
-      } else data.hub = result.hub;
-      if (catalog || !$('#pod-config')) render();
-      else {
-        $('#pod-error').textContent = data.error || '';
-        $('#pod-hub').textContent = hubLabel();
-        const badge = $('.rp-indicator');
-        badge.classList.toggle('on',!!data.connection&&!data.error);
-        badge.textContent = data.connection ? (data.error?'Ошибка соединения':'Runpod подключён'):'Демо без списаний';
-        if (result.gpus) controls.configure(flow);
-        else controls.checkout();
-        renderSessions();
-        tick();
-      }
-    } catch (error) {
-      if (target !== root || !root.isConnected) return;
-      if ($('#pod-error')) $('#pod-error').textContent = error.message + ' Данные могут устареть.';
-      else {
-        root.innerHTML = `<div class="admin-error" role="alert">${h(error.message)}</div><button class="secondary">Повторить</button>`;
-        $('button').onclick = () => refresh(true);
-      }
-    } finally {
-      if (target === root) busy = false;
+      if (changed) render();
+      else if (result.pods) renderSessions();
+      showStatus();
+      if (result.partial) loadExternal(catalog||changed||!!(data.gpusError||data.locationsError||data.volumesError),version);
+    } catch (e) {
+      if (!valid()) return;
+      data.error=e.message+' Повторите обновление.';
+      showStatus();
     }
   }
 
@@ -227,12 +291,14 @@ export function createRunpod({api,h,ico,panel,dialog,notice}) {
       const key = el.elements.secret?.value.trim();
       el.reset();
       const action = hub ? (connected?'hubDisconnect':'hubConnect') : (connected?'disconnect':'connect');
-      const result = await call(action,{key,hub:data.hub});
+      const result = await call(action,{key,hub:data.hub,partial:true});
       if (!root?.isConnected) return;
       if (hub) data.hub = result.hub;
       else {
         plan = initialPlan();
-        data = result.connection ? result : demo(result.hub,plan);
+        const version=++revision;
+        data = result.connection ? {gpus:[],gpusError:'Загрузка GPU…',...result} : demo(result.hub,plan);
+        if (result.partial) setTimeout(()=>{if (root?.isConnected && revision===version) loadExternal(true,version,false);},0);
         pendingLaunch = null;
         updated = Date.now();
       }
@@ -283,6 +349,7 @@ export function createRunpod({api,h,ico,panel,dialog,notice}) {
         <div id="pod-sessions" class="admin-stack"></div>
         <section id="pod-files" hidden></section>
       </section>
+      <small id="pod-library-status" role="status"></small>
       <section id="flow-library" class="admin-stack"></section>
     </div>`;
     $('#pod-key').onclick = () => credentials(false);
@@ -298,15 +365,18 @@ export function createRunpod({api,h,ico,panel,dialog,notice}) {
     controls = planner({root,plan,data,h,ico,call,launch});
     controls.configure(flow);
     renderSessions();
-    tick();
+    showStatus();
   }
 
   function launch({gpu,image,volume,total,plan}) {
-    if (busy || data.error) return;
+    if (busy || data.error || data.initializing || data.sessionsLoading) return;
+    if (data.pods.filter(active).length+(data.pending||0)>=(data.maxActive||2)) return notice('Можно запустить не более двух подов.');
     const {name,count,disk,minutes,center}=plan;
     const files=plan.bundle?['animator_v21_OFM.json','ofm_nsfw_OFM.json']:
       flow.custom||plan.attach?[flow.file]:[];
     if (!data.connection) {
+      const same=data.pods.find(p=>active(p)&&p.name===name&&p.workflow===flow.id&&p.gpu===gpu.gpu);
+      if (same) {showNew();return notice('Такой сеанс уже запущен.');}
       const now = Date.now();
       data.pods.unshift({id:'demo-'+(data.pods.length+1),name,workflow:flow.id,
         status:'PROVISIONING',gpu:gpu.gpu,count,rate:total,startedAt:new Date(now).toISOString(),
@@ -327,11 +397,30 @@ export function createRunpod({api,h,ico,panel,dialog,notice}) {
     'Создать платный под', async el=>{
       el.querySelector('[role=alert]').innerHTML=startupView({status:'REQUESTED'});
       if (pendingLaunch?.signature !== signature) pendingLaunch = {signature,id:crypto.randomUUID()};
-      const p = await call('create',{...plan,requestId:pendingLaunch.id,confirm:true});
+      let p;
+      try {
+        p = await call('create',{...plan,requestId:pendingLaunch.id,confirm:true});
+      } catch (error) {
+        if (data?.connection && data.partial) {
+          const version=++revision;
+          data.sessionsLoading=true;
+          showStatus();
+          loadPart('sessions',version);
+          for (const delay of [5000,15000]) setTimeout(()=>{
+            if (version===revision && root?.isConnected) loadPart('sessions',version);
+          },delay);
+        }
+        throw error;
+      }
+      if (data.partial) {
+        const version=++revision;
+        loadPart('balance',version);
+      }
       pendingLaunch = null;
       data.pods = [p,...data.pods.filter(x=>x.id!==p.id)];
       setTimeout(showNew,0);
-      return 'Под создан. Дождитесь загрузки ComfyUI.';
+      return p.duplicate?'Этот под уже запущен. Открыли существующий сеанс.':
+        p.recovered?'Runpod подтвердил создание при повторной проверке.':'Под создан. Дождитесь загрузки ComfyUI.';
     });
   }
 
@@ -339,6 +428,7 @@ export function createRunpod({api,h,ico,panel,dialog,notice}) {
     if (!root?.isConnected) return;
     renderSessions();
     tick();
+    controls.checkout();
     $('#pod-sessions').scrollIntoView({block:'center'});
   }
 
@@ -366,13 +456,13 @@ export function createRunpod({api,h,ico,panel,dialog,notice}) {
 
   function startupView(p) {
     if (p.status==='EXITED' || p.status==='TERMINATED') return '';
-    const running=p.status==='RUNNING';
+    const running=p.status==='RUNNING'&&!p.containerPending;
     const ready=running && p.editor==='ready';
     const failed=p.status==='ERROR';
     const restricted=running && p.editor==='restricted';
     const steps=[
       ['Создание пода',p.status!=='REQUESTED'],
-      ['Выделение GPU',p.status==='STARTING'||running],
+      ['Выделение GPU',['STARTING','RUNNING'].includes(p.status)],
       ['Контейнер',running],
       ['Проверка ComfyUI',ready],
       ['Ссылка',ready&&p.transfer!=='waiting']
@@ -380,6 +470,7 @@ export function createRunpod({api,h,ico,panel,dialog,notice}) {
     const done=steps.filter(step=>step[1]).length;
     const message=failed?'Runpod сообщил об ошибке запуска':p.checkFailed?'Статус недоступен. Повторяем проверку…':
       restricted?'Доступ к ComfyUI ограничен. Проверьте авторизацию.':
+      p.containerPending?'GPU выделен. Ожидаем запуска контейнера и распаковки образа…':
       ['Проверяем тариф и создаём под…','Ожидаем выделения GPU…','Запускаем контейнер…',
         'Ждём ответа ComfyUI на порту 8188…','ComfyUI отвечает. Передаём граф…','ComfyUI готов к работе'][done];
     const transfer=p.transfer==='done'?'Граф добавлен в Workflows · '+h(p.filename):
@@ -430,11 +521,12 @@ export function createRunpod({api,h,ico,panel,dialog,notice}) {
     }
     const target = $('#pod-sessions');
     const opened = new Set([...target.querySelectorAll('details[open]')].map(d=>d.dataset.id));
-    $('#pod-count').textContent = 'Активно · ' + data.pods.filter(active).length;
+    $('#pod-count').textContent = 'Активно · ' + data.pods.filter(active).length+' / '+(data.maxActive||2);
     const rows = [...data.pods].sort((a,b)=>Number(active(b))-Number(active(a)));
     target.innerHTML = rows.map((p,i)=>{
       const w = flows.find(f=>f.id===p.workflow);
       const url = editorUrl(p);
+      const graphLink = data.connection && p.preload?.length && p.transfer==='done';
       const ready=p.status==='RUNNING'&&p.editor==='ready'&&p.transfer!=='waiting';
       const manual=p.status==='RUNNING'&&!ready&&(p.editor==='restricted'||p.checkFailed||Date.now()-Date.parse(p.startedAt)>90000);
       const fields = [['ID',p.id],['Профиль',w?.name || 'Другой'],['Облако',p.cloud],['Дата-центр',p.region],
@@ -450,7 +542,8 @@ export function createRunpod({api,h,ico,panel,dialog,notice}) {
         <details data-id="${h(p.id)}" ${opened.has(p.id)?'open':''}><summary>Подробнее о поде</summary>
           <dl>${fields.map(([name,value])=>`<div><dt>${name}</dt><dd>${h(value||'—')}</dd></div>`).join('')}</dl></details>
         <div class="admin-line">
-        ${p.comfy&&(ready||manual)?`<a class="${ready?'primary':'secondary'}" href="${h(url)}" ${data.connection?'target="_blank" rel="noopener noreferrer"':''}>${ready?'ComfyUI':'Проверить ссылку вручную'} ${ico('arrow',15)}</a>`:''}
+        ${p.comfy&&(ready||manual)?`<a class="${ready?'primary':'secondary'}" href="${h(url)}" ${data.connection?'target="_blank" rel="noopener noreferrer"':''}>${ready?(graphLink?'Открыть граф':'ComfyUI'):'Проверить ссылку вручную'} ${ico('arrow',15)}</a>`:''}
+        ${ready&&graphLink?`<a class="secondary" target="_blank" rel="noopener noreferrer" href="${h(url.split('?')[0])}">ComfyUI</a>`:''}
         ${ready&&data.connection?'<button class="secondary" data-copy-link>Копировать ссылку</button>':''}
         ${p.hasPassword&&active(p)?'<button class="secondary" data-password>Скопировать пароль ComfyUI</button>':''}
         ${p.comfy&&active(p)?`<button class="secondary" data-models ${p.status!=='RUNNING'?'disabled':''}>Загрузить модели</button>`:''}
@@ -525,7 +618,7 @@ export function createRunpod({api,h,ico,panel,dialog,notice}) {
         balance -= p.rate*elapsed/hour;
       }
     }
-    if (changed) renderSessions();
+    if (changed) {renderSessions();controls.checkout();}
     const running = data.pods.filter(active);
     if (data.connection && !data.error && !document.hidden && !busy) {
       for (const p of running) {
@@ -536,10 +629,10 @@ export function createRunpod({api,h,ico,panel,dialog,notice}) {
     const rate = running.some(p=>!Number.isFinite(p.rate)) ? null : running.reduce((n,p)=>n+hourly(p),0);
     const postpaid = data.billing==='POSTPAID';
     $('#pod-balance').textContent = money(balance);
-    $('#pod-rate').textContent = rate===null?'—':money(rate)+'/ч';
+    $('#pod-rate').textContent = data.initializing||data.sessionsLoading||rate===null?'—':money(rate)+'/ч';
     const estimate = balance*hour/rate - (data.connection?now-updated:0);
     $('#pod-left').textContent = postpaid?'Постоплата':rate && Number.isFinite(balance)?clock(estimate):'—';
-    $('#pod-note').textContent = data.billingError || (data.connection && updated ?
+    $('#pod-note').textContent = data.billingError || (data.initializing||data.connection&&data.balance===undefined?'Загружаем баланс…':'') || (data.connection && updated ?
       'Обновлено в '+new Date(updated).toLocaleTimeString('ru-RU')+' · ' : '') +
       (running.length?'Оценка по активным подам с дисками контейнеров. Постоянные диски и другие сервисы оплачиваются отдельно.':'Запустите под для расчёта времени работы.');
     for (const card of root.querySelectorAll('.pod-session')) {

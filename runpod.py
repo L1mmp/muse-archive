@@ -22,6 +22,8 @@ TEMPLATES = {
     "ready": (IMAGE, "12.8"),
     "comfy": ("runpod/comfyui:4.1.1-comfyuiv0.46.0-cuda13.2", "13.2"),
 }
+MAX_ACTIVE = 2
+ACTIVE = ("PROVISIONING", "STARTING", "RUNNING")
 STOCK = ("HIGH", "MEDIUM", "LOW")
 
 
@@ -192,6 +194,17 @@ async def comfy_status(ident, password=None):
     return "waiting"
 
 
+async def has_workflow(ident, filename):
+    # Reconnect to an existing OFM session without uploading or replacing files.
+    url = f"https://{ident}-8188.proxy.runpod.net/api/userdata/workflows%2F{filename}"
+    try:
+        async with provider_session(4) as http:
+            async with http.get(url, allow_redirects=False) as response:
+                return response.status == 200 and response.content_type == "application/json"
+    except (aiohttp.ClientError, TimeoutError):
+        return False
+
+
 def hub_file(value):
     require(isinstance(value, str) and len(value) <= 1024)
     try:
@@ -239,7 +252,7 @@ class Client:
         self.id = uid()
         self.lock = asyncio.Lock()
         self.jobs = {}
-        self.last_create = None
+        self.launches = {}
         self.transfers = {}
         self.editor_passwords = {}
         self.install_checks = {}
@@ -258,6 +271,30 @@ class Client:
                         raise access_error(response, path, payload is not None)
                     if response.status == 429:
                         raise Problem(429, "Лимит Runpod. Повторите через минуту.")
+                    if path == "pods" and payload is not None and response.status >= 400:
+                        # Map known failures locally. The provider may echo credentials in details.
+                        messages = {
+                            400: "Runpod отклонил размещение. Проверьте конфигурацию и доступность GPU в регионе.",
+                            402: "Недостаточно средств на балансе Runpod.",
+                            409: "Проверьте лимит GPU аккаунта и предыдущий запуск.",
+                            422: "Runpod отклонил параметры пода.",
+                        }
+                        detail = messages.get(response.status, "Runpod не подтвердил создание пода.")
+                        if response.status in (400, 422):
+                            try:
+                                body = await response.json(content_type=None)
+                                fields = ("gpu", "dataCenterIds", "disk", "image", "mounts", "ports", "stopAt", "name")
+                                if isinstance(body, dict):
+                                    errors = str(body.get("errors", []))
+                                    invalid = [name for name in fields if re.search(r"\b" + name + r"\b", errors)]
+                                    if invalid:
+                                        detail = "Проверьте параметры " + ", ".join(invalid) + "."
+                                    elif re.search("no (available|capacity)|insufficient capacity|out of stock|no instances",
+                                                   str(body.get("detail", "")), re.I):
+                                        detail = "Не хватило свободных GPU. Выберите другую карту или площадку."
+                            except (ValueError, aiohttp.ClientError):
+                                pass
+                        raise Problem(502, f"HTTP {response.status} · {detail}")
                     require(200 <= response.status < 300,
                             f"Runpod вернул HTTP {response.status}. Обновите список подов.", 502)
                     result = await response.json()
@@ -324,11 +361,13 @@ class Client:
                  "ram": c["ramGbPerVcpu"], "rate": c["price"]["securePerVcpu"], "stock": c.get("availability")}
                 for c in page["cpus"]]
 
+    async def sessions(self):
+        pods = await self.pod_rows()
+        return {"pods": [self.present(p) for p in pods if p["status"] != "TERMINATED"],
+                "pending": sum(r["id"] is None for r in self.launches.values()), "maxActive": MAX_ACTIVE}
+
     async def snapshot(self, catalog, template="ready", count=1):
-        pods = await self.rows("pods", "pods")
-        result = {"connection": self.id, "pods": [pod_info(p) for p in pods if p["status"] != "TERMINATED"]}
-        for pod in result["pods"]:
-            pod.update(self.transfers.get(pod["id"], {}))
+        result = {"connection": self.id, **await self.sessions()}
         try:
             balance = await self.call("billing/balance")
             result.update(balance=amount(balance.get("balanceAmount")), billing=balance.get("billingMode"))
@@ -364,58 +403,131 @@ class Client:
         require(minutes is None or type(minutes) is int and 1 <= minutes <= 1440)
         nonce = data.get("requestId")
         require(isinstance(nonce, str) and re.fullmatch("[a-f0-9-]{36}", nonce))
-        if self.last_create and self.last_create[0] == nonce:
-            payload = self.last_create[1]
-        else:
-            template, count = configuration(data)
-            image, cuda = TEMPLATES[template]
-            name = data.get("name", "muse-" + (flow[:8] if custom else flow))
-            disk, center, volume = data.get("disk", 150), data.get("center"), data.get("volume")
-            require(isinstance(name, str) and 1 <= len(name.strip()) <= 100 and name.isprintable(),
-                    "Введите имя пода длиной до 100 символов.")
-            require(type(disk) is int and disk >= 1, "Проверьте размер диска.")
-            gpu = next((g for g in await self.catalog(template, count) if g["id"] == data.get("gpu")), None)
-            require(gpu and gpu["manufacturer"] == "NVIDIA" and gpu["stock"] in STOCK and count <= gpu["max"]
-                    and gpu["memory"] >= memory and gpu["rate"] == amount(data.get("rate")),
-                    "Тариф или доступность GPU изменились. Обновите список и подтвердите заново.", 409)
-            payload = {"name": name.strip(), "image": image, "cloud": "SECURE", "disk": disk,
-                       "gpu": {"id": gpu["id"], "count": count, "minCudaVersion": cuda},
-                       "ports": ["8188/http"], "env": {"WORKFLOW_ID": profile} if profile and template == "ready" else {}}
-            if template == "comfy":
-                payload["env"]["COMFYUI_PASSWORD"] = secrets.token_urlsafe(24)
-            if center is not None:
-                require(any(dc["id"] == center for dc in gpu["centers"]),
-                        "В этом дата-центре нет выбранной конфигурации. Обновите список.", 409)
-                payload["dataCenterIds"] = [center]
-            if "diskPrice" in data:
-                locations = await self.locations()
-                price = next((dc["diskPrice"] for dc in locations if not center or dc["id"] == center), None)
-                require(price is not None and price == amount(data["diskPrice"]),
-                        "Тариф диска изменился. Обновите список и подтвердите заново.", 409)
-            if volume is not None:
-                require(center and any(v["id"] == volume and v["dataCenter"] == center for v in await self.volumes()),
-                        "Сетевой диск недоступен в этом дата-центре.", 409)
-                payload["mounts"] = {"network": [{"volumeId": volume, "path": "/workspace"}]}
-            if minutes:
-                payload["stopAt"] = timestamp(time.time() + minutes * 60)
-            self.last_create = (nonce, payload)
+        template, count = configuration(data)
+        image, cuda = TEMPLATES[template]
+        name = data.get("name", "muse-" + (flow[:8] if custom else flow))
+        disk, center, volume = data.get("disk", 150), data.get("center"), data.get("volume")
+        require(isinstance(name, str) and 1 <= len(name.strip()) <= 100 and name.isprintable(),
+                "Введите имя пода длиной до 100 символов.")
+        require(type(disk) is int and disk >= 1, "Проверьте размер диска.")
+        gpu = next((g for g in await self.catalog(template, count) if g["id"] == data.get("gpu")), None)
+        require(gpu and gpu["manufacturer"] == "NVIDIA" and gpu["stock"] in STOCK and count <= gpu["max"]
+                and gpu["memory"] >= memory and gpu["rate"] == amount(data.get("rate")),
+                "Тариф или доступность GPU изменились. Обновите список и подтвердите заново.", 409)
+        payload = {"name": name.strip(), "image": image, "cloud": "SECURE", "disk": disk,
+                   "gpu": {"id": gpu["id"], "count": count, "minCudaVersion": cuda},
+                   "ports": ["8188/http"], "env": {"WORKFLOW_ID": profile} if profile and template == "ready" else {}}
+        if template == "comfy":
+            payload["env"]["COMFYUI_PASSWORD"] = secrets.token_urlsafe(24)
+        if center is not None:
+            require(any(dc["id"] == center for dc in gpu["centers"]),
+                    "В этом дата-центре нет выбранной конфигурации. Обновите список.", 409)
+            payload["dataCenterIds"] = [center]
+        if "diskPrice" in data:
+            locations = await self.locations()
+            price = next((dc["diskPrice"] for dc in locations if not center or dc["id"] == center), None)
+            require(price is not None and price == amount(data["diskPrice"]),
+                    "Тариф диска изменился. Обновите список и подтвердите заново.", 409)
+        if volume is not None:
+            require(center and any(v["id"] == volume and v["dataCenter"] == center for v in await self.volumes()),
+                    "Сетевой диск недоступен в этом дата-центре.", 409)
+            payload["mounts"] = {"network": [{"volumeId": volume, "path": "/workspace"}]}
+        if minutes:
+            payload["stopAt"] = timestamp(time.time() + minutes * 60)
+        # Serialized with every other create and stop on the shared client.
+        # Always read the account immediately before spending, including external pods.
+        signature = (flow, template, profile, gpu["id"], count, center, disk, volume, name.strip())
+        rows = await self.pod_rows()
+        active = [p for p in rows if p["status"] in ACTIVE]
+        for row in active:
+            marker = (row.get("env") or {}).get("MUSE_LAUNCH_ID")
+            record = self.launches.get(marker)
+            same = (row.get("name") == name.strip() and (row.get("gpu") or {}).get("id") == gpu["id"]
+                    and (row.get("env") or {}).get("WORKFLOW_ID") == profile and profile)
+            if (marker == nonce or self.launches.get(nonce, {}).get("id") == row["id"]
+                    or (record and record["signature"] == signature) or same):
+                return dict(self.present(row), duplicate=True)
+        for key, record in self.launches.items():
+            if record["id"] is not None or (key != nonce and record["signature"] != signature):
+                continue
+            raise Problem(409, "Предыдущий запуск ещё проверяется. Подождите и обновите сеансы.")
+        require(nonce not in self.launches, "Этот запрос уже обработан. Обновите сеансы.", 409)
+        reserved = sum(r["id"] is None for r in self.launches.values())
+        require(len(active) + reserved < MAX_ACTIVE,
+                "Лимит Muse — 2 пода. Выключите один из активных подов или дождитесь проверки запуска.", 409)
         check()
-        pod = pod_info(await self.call("pods", payload, request_id=nonce))
+        payload["env"]["MUSE_LAUNCH_ID"] = nonce
+        self.launches[nonce] = {"id": None, "signature": signature, "created": time.monotonic(),
+                                "graphs": graphs, "password": payload["env"].get("COMFYUI_PASSWORD")}
+        try:
+            row = await self.call("pods", payload, request_id=nonce)
+        except Problem as error:
+            if error.status in (403, 429):
+                self.launches.pop(nonce, None)
+                raise
+            # A failed HTTP response does not establish whether the pod exists.
+            for delay in (0, 1, 2):
+                if delay:
+                    await asyncio.sleep(delay)
+                try:
+                    matches = await self.pod_rows()
+                except Problem:
+                    break
+                for row in matches:
+                    if (row.get("env") or {}).get("MUSE_LAUNCH_ID") == nonce:
+                        return dict(self.present(row), recovered=True)
+            raise Problem(error.status, f"{error} Статус запуска уточняется. Muse проверит сеансы автоматически.") from None
+        self.observe(row, nonce)
+        return self.present(row)
+
+    def present(self, row):
+        pod = pod_info(row)
+        pod.update(self.transfers.get(pod["id"], {}))
+        return pod
+
+    async def pod_rows(self):
+        rows = await self.rows("pods", "pods")
+        seen = {row["id"] for row in rows}
+        for row in rows:
+            self.observe(row, (row.get("env") or {}).get("MUSE_LAUNCH_ID"))
+        for key, record in list(self.launches.items()):
+            # Count successful creates even when the list is eventually consistent.
+            if record["id"] and record["id"] not in seen and not record.get("ended"):
+                if time.monotonic()-record["created"] < 120:
+                    rows.append(record["row"])
+                else:
+                    record["ended"] = True
+            if (not record["id"] and time.monotonic()-record["created"] > 120) or record.get("ended"):
+                self.launches.pop(key, None)
+        return rows
+
+    def observe(self, row, nonce):
+        record = self.launches.get(nonce)
+        if not record:
+            return
+        pod = pod_info(row)
+        if record["id"] and record["id"] != pod["id"]:
+            return
+        record["id"] = pod["id"]
+        record["row"] = dict(row, env={"MUSE_LAUNCH_ID": nonce})
+        if pod["status"] not in ACTIVE:
+            record["ended"] = True
+            return
+        flow, template, profile = record["signature"][:3]
+        graphs = record.pop("graphs", [])
         ident = pod["id"]
         if ident not in self.transfers:
             state = self.transfers[ident] = {"workflow": flow}
-            if payload["image"] != IMAGE:
-                self.editor_passwords[ident] = payload["env"]["COMFYUI_PASSWORD"]
+            if template == "comfy":
+                self.editor_passwords[ident] = record.pop("password")
                 state["hasPassword"] = True
             elif profile:
                 state["models"] = "waiting"
             if graphs:
                 state["transfer"] = "waiting"
-                task = asyncio.create_task(self.install(ident, graphs, payload["image"] == IMAGE))
+                task = asyncio.create_task(self.install(ident, graphs, template == "ready"))
                 self.tasks.add(task)
                 task.add_done_callback(self.tasks.discard)
-        pod.update(self.transfers[ident])
-        return pod
 
     async def install(self, ident, graphs, preload):
         state = self.transfers[ident]
@@ -554,7 +666,8 @@ class Runpod:
             return {"hub": None}
         if action == "connect":
             new = Client(normalize_key(data.get("key")))
-            state = await new.snapshot(True)
+            state = (dict(await new.sessions(), connection=new.id, partial=True)
+                     if data.get("partial") is True else await new.snapshot(True))
             check()
             require(self.client is None, "Runpod уже подключён. Обновите страницу.", 409)
             self.client = new
@@ -570,6 +683,8 @@ class Runpod:
             self.client = None
             return {"connection": None, "hub": self.hub}
         if action == "state":
+            if data.get("partial") is True:
+                return {"connection": client.id, "hub": self.hub, "partial": True}
             try:
                 state = await client.snapshot(data.get("catalog") is True or data.get("connection") != client.id,
                                               *configuration(data))
@@ -583,6 +698,19 @@ class Runpod:
             check()
             require(self.client is client, "Подключение изменилось.", 409)
 
+        if action in ("sessions", "balance", "locations", "volumes"):
+            if action == "sessions":
+                result = await client.sessions()
+            elif action == "balance":
+                balance = await client.call("billing/balance")
+                result = {"balance": amount(balance.get("balanceAmount")), "billing": balance.get("billingMode")}
+            elif action == "locations":
+                result = {"locations": await client.locations()}
+            else:
+                result = {"volumes": await client.volumes()}
+            current()
+            return result
+
         if action == "editorPassword":
             ident = data.get("id")
             require(isinstance(ident, str) and ident in client.editor_passwords,
@@ -592,13 +720,23 @@ class Runpod:
         if action == "startup":
             ident = data.get("id")
             require(isinstance(ident, str) and re.fullmatch("[a-zA-Z0-9-]{1,80}", ident))
-            pod = pod_info(await client.call("pods/" + ident))
+            raw = await client.call("pods/" + ident)
+            pod = pod_info(raw)
             require(pod["id"] == ident, "Под изменился. Обновите список.", 409)
             current()
             if pod["comfy"] and pod["status"] == "RUNNING":
                 password = client.editor_passwords.get(ident)
                 pod["editor"] = await comfy_status(ident, password) if password else await comfy_status(ident)
-                await client.model_status(ident)
+                pod["containerPending"] = (raw.get("runtime") is None and pod["editor"] == "waiting"
+                                           and client.transfers.get(ident, {}).get("transfer") != "done")
+                if not pod["containerPending"]:
+                    await client.model_status(ident)
+                if (pod["editor"] == "ready" and ident not in client.transfers
+                        and pod["image"] == IMAGE.split("@")[0] and pod["workflow"] in GRAPH_FILES):
+                    filename = pod["workflow"] + ".json"
+                    if await has_workflow(ident, filename):
+                        client.transfers[ident] = {"transfer": "done", "filename": filename,
+                                                   "preload": [pod["workflow"]], "preloadAt": int(time.time())}
             pod.update(client.transfers.get(ident, {}))
             current()
             return pod
