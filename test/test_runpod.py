@@ -332,6 +332,48 @@ class RunpodTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(Problem):
             await self.request("editorPassword", id="testpod", **auth)
 
+    async def test_builtin_edits_preserve_and_restore_the_graph(self):
+        ident = "animator_v21"
+        original = runpod.encode_graph({"nodes": [{"type": "Test"}]})
+        self.provider.files = {ident: original, "ofm_nsfw": original}
+        meta = dict(id=ident, name="Studio", kind="Dance", time="15 min", memory=48, description="Notes")
+        await self.request("saveFlow", **meta)
+        self.assertEqual(self.provider.available_graphs()[ident], original)
+        updated = {"nodes": [{"type": "LoadImage"}]}
+        await self.request("saveFlow", user="first", file="dance.json", graph=updated, **meta)
+        meta.update(description="Changed", memory=64)
+        await self.request("saveFlow", **meta)
+        with self.assertRaises(Problem):
+            await self.request("saveFlow", file="broken.json", graph={"nodes": []}, **meta)
+        preset, = (await self.request("library"))["presets"]
+        self.assertEqual(preset, dict(meta, file="dance.json"))
+        self.assertEqual(self.provider.available_graphs()[ident], runpod.encode_graph(updated))
+        auth = await self.connect()
+        for bundle in (True, False):
+            with self.assertRaises(Problem):
+                await self.request("create", **auth, workflow=ident, gpu="L40S", rate=1.09,
+                                   requestId=uid(), bundle=bundle, template="ready", attach=True)
+        for action, confirm in (("deleteFlow", True), ("resetFlow", False)):
+            with self.assertRaises(Problem):
+                await self.request(action, id=ident, confirm=confirm)
+        self.assertEqual((await self.request("resetFlow", id=ident, confirm=True))["presets"], [])
+        self.assertEqual(self.provider.available_graphs()[ident], original)
+
+    async def test_builtin_without_file_can_receive_a_new_graph(self):
+        meta = dict(id="animator_v25", name="Studio", kind="Dance", time="15 min", memory=48, description="")
+        result = await self.request("saveFlow", **meta)
+        self.assertNotIn(meta["id"], result["bundled"])
+        graph = {"nodes": [{"type": "LoadImage"}]}
+        await self.request("saveFlow", **meta, file="new.json", graph=graph)
+        await self.request("saveFlow", **dict(meta, description="Edited"))
+        auth = await self.connect()
+        await self.request("create", **auth, workflow=meta["id"], gpu="L40S", rate=1.09,
+                           requestId=uid(), attach=True, template="ready")
+        await asyncio.gather(*self.provider.client.tasks)
+        command = self.requests[-1][1]["command"]
+        self.assertEqual(command[3], "animator_v25.json")
+        self.assertEqual(json.loads(zlib.decompress(base64.b64decode("".join(command[4:])))), graph)
+
     async def test_shared_custom_flow_transferred_after_launch(self):
         graph = {"nodes": [{"id": 1, "type": "LoadImage"}]}
         flow = await self.request("saveFlow", user="first", name="Studio", graph=graph,

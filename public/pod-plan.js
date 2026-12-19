@@ -144,7 +144,7 @@ export function planner({root,plan,data,h,ico,call,launch}) {
     <div id="pod-graphs" class="rp:grid rp:gap-2">
       <small id="graph-source"></small>
       <button id="pod-bundle" class="rp-choice"><span class="rp-radio"></span>
-        <span><b>Открыть оба флоу</b><small>Animator 2.1 + OFM NSFW++ · от 48 ГБ VRAM</small></span>
+        <span><b>Открыть оба флоу</b><small></small></span>
       </button>
     </div>
     <label class="rp-field">Имя пода <input id="pod-name" maxlength="100" required value="${h(plan.name)}" placeholder="Обязательное поле"></label>
@@ -301,10 +301,11 @@ export function planner({root,plan,data,h,ico,call,launch}) {
   };
 
   function configure(selected,fallback=true) {
-    const pair=selected.pair && plan.template==='ready';
+    const pair=plan.template==='ready' && selected.pair;
     if (!pair) plan.bundle=false;
     const baseMemory=selected.baseMemory||selected.memory;
-    flow={...selected,baseMemory,memory:plan.bundle?48:baseMemory};
+    flow={...selected,baseMemory,memory:plan.bundle?pair.memory:baseMemory};
+    if (pair) $('#pod-bundle small').textContent=pair.names+' · от '+pair.memory+' ГБ VRAM';
     $('#pod-bundle').hidden=!pair;
     press('#pod-bundle',!!plan.bundle);
     $('#graph-source').textContent=plan.bundle?'Две вкладки · активная — '+flow.name:

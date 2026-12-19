@@ -43,6 +43,14 @@
 .rp-title h2,#flow-details h2 { font-size:17px }
 .rp-title>span { font:600 11px/1.1 var(--mono); color:var(--rp-active); background:var(--rp-tint); padding:7px; border-radius:8px }
 .rp-title small { margin-left:auto }
+#flow-workspace { scroll-margin-top:100px }
+#flow-edit { margin-left:auto; padding:7px 11px; font-size:13px }
+.flow-caption { display:grid; grid-template-columns:minmax(0,1.4fr) minmax(0,1fr); gap:12px }
+.flow-base { display:grid; gap:5px; background:var(--rp-tint); padding:16px; border-radius:12px }
+.flow-base b { color:var(--rp-active) }
+#admin .flow-form .flow-drop.picked { border-style:solid; background:var(--rp-tint) }
+#flow-undo[hidden] { display:none }
+#flow-reset { margin-right:auto; color:var(--iris) }
 .flow-grid { display:grid; gap:10px; margin-top:17px; max-height:430px; overflow:auto; scrollbar-width:thin; padding:2px }
 .flow-card { display:grid; grid-template-columns:24% minmax(0,1fr) 18px; align-items:center; padding:9px 13px 9px 9px;
   gap:13px; text-align:left; border:1px solid var(--line); border-radius:13px; background:var(--surface); width:100% }
@@ -174,6 +182,8 @@
   .rp-switch button { font-size:12px; padding:8px }
   .rp-gpu { padding:10px }
   .rp-gpu b { font-size:15px }
+  .flow-caption { grid-template-columns:minmax(0,1fr) }
+  #flow-edit { padding:7px; font-size:12px }
   .flow-card { gap:9px; padding:8px }
   .flow-text span { font-size:12px }
   .rp-title h2 { font-size:16px }

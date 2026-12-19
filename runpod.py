@@ -104,6 +104,19 @@ class Library:
             filename TEXT NOT NULL, memory INTEGER NOT NULL, profile TEXT NOT NULL, graph TEXT NOT NULL
         ) STRICT""")
 
+        db.execute("""CREATE TABLE IF NOT EXISTS comfy_presets (
+            id TEXT PRIMARY KEY, title TEXT NOT NULL, kind TEXT NOT NULL, duration TEXT NOT NULL,
+            description TEXT NOT NULL, memory INTEGER NOT NULL, filename TEXT, graph TEXT
+        ) STRICT""")
+
+    def replacements(self):
+        return dict(self.db.execute("SELECT id,graph FROM comfy_presets WHERE graph IS NOT NULL"))
+
+    def presets(self):
+        rows = self.db.execute("""SELECT id,title AS name,kind,duration AS time,description,memory,
+                                  filename AS file FROM comfy_presets""")
+        return [dict(row) for row in rows]
+
     def list(self):
         rows = self.db.execute("""SELECT id,title AS name,description,filename AS file,memory,profile
                                   FROM comfy_workflows ORDER BY rowid DESC""")
@@ -117,30 +130,50 @@ class Library:
 
     def change(self, login, data):
         ident = data.get("id")
-        previous = self.get(ident) if ident is not None else None
+        require(ident is None or isinstance(ident, str))
+        builtin = ident in WORKFLOWS
+        if builtin:
+            previous = self.db.execute("SELECT filename,graph FROM comfy_presets WHERE id=?", (ident,)).fetchone()
+        else:
+            previous = self.get(ident) if ident is not None else None
         with self.db:
+            if data["action"] == "resetFlow":
+                require(builtin and previous and data.get("confirm") is True)
+                self.db.execute("DELETE FROM comfy_presets WHERE id=?", (ident,))
+                return {"id": ident}
             if data["action"] == "deleteFlow":
+                require(not builtin, "Встроенный флоу можно только сбросить.")
                 require(previous and data.get("confirm") is True)
                 self.db.execute("DELETE FROM comfy_workflows WHERE id=?", (ident,))
-                return {"flows": self.list()}
+                return {}
             title, description = data.get("name"), data.get("description")
-            memory, profile = data.get("memory"), data.get("profile")
+            memory = data.get("memory")
+            profile = ident if builtin else data.get("profile")
             require(isinstance(title, str) and 0 < len(title.strip()) <= 80 and
                     isinstance(description, str) and len(description) <= 6000, "Проверьте название и описание.")
             require(isinstance(profile, str) and (not profile or profile in WORKFLOWS))
             require(type(memory) is int and WORKFLOWS.get(profile, 1) <= memory <= 256,
                     "Проверьте минимальный объём видеопамяти для профиля.")
-            if previous and "graph" not in data:
-                graph, filename = previous["graph"], previous["filename"]
+            if "graph" not in data and (builtin or previous):
+                graph = previous["graph"] if previous else None
+                filename = previous["filename"] if previous else None
             else:
                 graph = encode_graph(data.get("graph"))
                 filename = data.get("file")
                 require(isinstance(filename, str) and filename.lower().endswith(".json") and len(filename)<=255)
+            if builtin:
+                kind, duration = data.get("kind"), data.get("time")
+                require(isinstance(kind, str) and len(kind) <= 120 and
+                        isinstance(duration, str) and len(duration) <= 40, "Проверьте подпись и время.")
+                self.db.execute("""INSERT OR REPLACE INTO comfy_presets
+                    (id,title,kind,duration,description,memory,filename,graph) VALUES (?,?,?,?,?,?,?,?)""",
+                    (ident, title.strip(), kind.strip(), duration.strip(), description.strip(), memory, filename, graph))
+                return {"id": ident}
             ident = ident or uid()
             self.db.execute("""INSERT OR REPLACE INTO comfy_workflows
                 (id,login,title,description,filename,memory,profile,graph) VALUES (?,?,?,?,?,?,?,?)""",
                 (ident, login, title.strip(), description.strip(), filename, memory, profile, graph))
-        return {"flows": self.list(), "id": ident}
+        return {"id": ident}
 
 
 def amount(value):
@@ -385,10 +418,10 @@ class Client:
                                  include("locations", self.locations()), include("volumes", self.volumes()))
         return result
 
-    async def create(self, data, check, custom, files):
+    async def create(self, data, check, custom, files, minimums):
         flow, minutes = data.get("workflow"), data.get("minutes")
         profile = custom["profile"] if custom else flow
-        memory = custom["memory"] if custom else WORKFLOWS[flow]
+        memory = custom["memory"] if custom else minimums[flow]
         graphs = [(None, custom["graph"])] if custom else []
         if data.get("bundle"):
             require(data["bundle"] is True and not custom and flow in GRAPH_FILES
@@ -396,7 +429,7 @@ class Client:
                     "Для двух вкладок нужны оба JSON и шаблон OFM.")
             graphs = [(k, files[k]) for k in GRAPH_FILES]
             profile = ",".join(GRAPH_FILES)
-            memory = max(WORKFLOWS[k] for k in GRAPH_FILES)
+            memory = max(minimums[k] for k in GRAPH_FILES)
         elif data.get("attach"):
             require(not custom and flow in files, "Файл флоу недоступен. Обновите страницу.")
             graphs = [(flow, files[flow])]
@@ -642,14 +675,16 @@ class Runpod:
             if (profile not in graphs and row["file"] == GRAPH_FILES.get(profile)
                     and row["memory"] == WORKFLOWS[profile]):
                 graphs[profile] = self.library.get(row["id"])["graph"]
+        # Replacements take precedence without modifying the original JSON files.
+        graphs.update(self.library.replacements())
         return graphs
 
     async def handle(self, data, check, login):
         action = data.get("action")
-        if action in ("saveFlow", "deleteFlow"):
-            return dict(self.library.change(login, data), bundled=list(self.available_graphs()))
-        if action == "library":
-            return {"flows": self.library.list(), "bundled": list(self.available_graphs())}
+        if action in ("library", "saveFlow", "deleteFlow", "resetFlow"):
+            result = {} if action == "library" else self.library.change(login, data)
+            return dict(result, flows=self.library.list(), presets=self.library.presets(),
+                        bundled=list(self.available_graphs()))
         client = self.client
         if action == "hubConnect":
             token = data.get("key")
@@ -732,7 +767,7 @@ class Runpod:
                 if not pod["containerPending"]:
                     await client.model_status(ident)
                 if (pod["editor"] == "ready" and ident not in client.transfers
-                        and pod["image"] == IMAGE.split("@")[0] and pod["workflow"] in GRAPH_FILES):
+                        and pod["image"] == IMAGE.split("@")[0] and pod["workflow"] in WORKFLOWS):
                     filename = pod["workflow"] + ".json"
                     if await has_workflow(ident, filename):
                         client.transfers[ident] = {"transfer": "done", "filename": filename,
@@ -755,5 +790,7 @@ class Runpod:
                 flow = data.get("workflow")
                 require(isinstance(flow, str))
                 custom = None if flow in WORKFLOWS else self.library.get(flow)
-                return await client.create(data, current, custom, self.available_graphs())
+                minimums = dict(WORKFLOWS)
+                minimums.update({p["id"]: p["memory"] for p in self.library.presets()})
+                return await client.create(data, current, custom, self.available_graphs(), minimums)
             return await client.action(data, current, self.hf_token)

@@ -240,12 +240,59 @@ test('Inline library stores a workflow, escapes text and supports editing and de
   await expect(page.locator('#flow-details img')).toHaveCount(0);
   await page.locator('#flow-edit').click();
   await title.fill('Портрет 2');
+  await page.getByLabel('Файл workflow').setInputFiles({
+    name:'portrait.json',mimeType:'application/json',buffer:Buffer.from('{"nodes":[{"type":"Test"}]}')
+  });
   await page.locator('#flow-editor .primary').click();
   await expect(page.locator('#flow-details')).toContainText('Портрет 2');
+  await expect(page.locator('#graph-source')).toContainText('portrait.json');
   await page.locator('#flow-edit').click();
   await page.locator('#flow-delete').click();
   await page.locator('#flow-delete').click();
   await expect(page.locator('[data-workflow]')).toHaveCount(3);
+});
+
+test('Edit a built-in flow, replace its graph, keep it across text edits and restore defaults',async ({page})=>{
+  await open(page);
+  await page.getByRole('button',{name:/Animator V2.5/}).click();
+  const edit = page.locator('#flow-edit');
+  const save = page.locator('#flow-editor .primary');
+  const file = page.getByLabel('Файл workflow');
+  const notes = page.getByLabel('Описание и инструкция');
+  const graph = {name:'new.json',mimeType:'application/json',buffer:Buffer.from('{"nodes":[{"type":"Test"}]}')};
+  await edit.click();
+  await expect(notes).toHaveValue(/SimpleKnobNode/);
+  await expect(page.locator('#flow-delete')).toHaveCount(0);
+  await expect(page.locator('#flow-reset')).toHaveCount(0);
+  await page.getByLabel('Подпись на карточке').fill('Студия');
+  await page.getByLabel('Время генерации').fill('<img src=x>');
+  await page.getByLabel('Минимум VRAM, ГБ').fill('64');
+  await file.setInputFiles({...graph,buffer:Buffer.from('{}')});
+  await save.click();
+  await expect(page.locator('#flow-editor [role=alert]')).toContainText('JSON');
+  await file.setInputFiles(graph);
+  await save.click();
+  await expect(page.locator('#graph-source')).toContainText('new.json');
+  await expect(page.locator('.flow-grid img')).toHaveCount(0);
+  await expect(page.locator('[aria-pressed=true].flow-card')).toContainText('64 ГБ');
+  await page.setViewportSize({width:375,height:812});
+  await edit.click();
+  await file.setInputFiles({...graph,name:'other.json'});
+  await page.locator('#flow-undo').click();
+  await expect(page.locator('.flow-drop strong')).toHaveText('new.json');
+  await notes.fill('Новая инструкция');
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(375);
+  await save.click();
+  await expect(page.locator('#flow-details')).toContainText('Новая инструкция');
+  await page.reload();
+  await page.getByRole('button',{name:/Студия/}).click();
+  await expect(page.locator('#graph-source')).toContainText('new.json');
+  await expect(page.locator('#flow-details')).toContainText('Новая инструкция');
+  await edit.click();
+  await page.locator('#flow-reset').click();
+  await page.locator('#flow-reset').click();
+  await expect(page.locator('#flow-details')).toContainText('SimpleKnobNode');
+  await expect(page.locator('#graph-source')).toContainText('JSON не прикреплён');
 });
 
 test('Two OFM tabs use transferred names and activate the selected graph',async ({page})=>{
@@ -261,6 +308,7 @@ test('Two OFM tabs use transferred names and activate the selected graph',async 
   });
   await open(page);
   await page.getByRole('button',{name:/OFM NSFW/}).first().click();
+  await expect(page.locator('#pod-bundle')).toContainText('Animator 2.1 + OFM NSFW++ · от 48 ГБ');
   await page.locator('#pod-bundle').click();
   await expect(page.locator('#gpu-min')).toContainText('48 ГБ');
   await page.locator('#pod-launch').click();

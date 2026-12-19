@@ -183,7 +183,7 @@ export function createRunpod({api,h,ico,panel,dialog,notice}) {
     if (catalog) {
       call('library').then(library=>{
         if (!valid()||$('.flow-form')) return;
-        setFlows(library.flows,flow.id,library.bundled);
+        setFlows(library,flow.id);
         data.libraryError=null;
         render();
       }).catch(e=>{
@@ -306,10 +306,19 @@ export function createRunpod({api,h,ico,panel,dialog,notice}) {
     });
   }
 
-  function setFlows(list,id,bundled=[]) {
-    const pair=['animator_v21','ofm_nsfw'].every(key=>bundled.includes(key));
-    flows = [...defaults.map(w=>({...w,attached:bundled.includes(w.id),pair:pair&&bundled.includes(w.id)})),
-      ...list.map(w=>({...w,custom:true}))];
+  function setFlows({flows:list,bundled=[],presets=[]},id) {
+    const builtins = defaults.map(w=>{
+      const edit = presets.find(p=>p.id===w.id);
+      return {...w,...edit,file:edit?.file||w.file,minimum:w.memory,profileName:w.name,
+        edited:!!edit,attached:bundled.includes(w.id)};
+    });
+    const pair = builtins.filter(w=>['animator_v21','ofm_nsfw'].includes(w.id));
+    if (pair.every(w=>w.attached)) {
+      const memory = Math.max(...pair.map(w=>w.memory));
+      const names = pair.map(w=>w.name).join(' + ');
+      for (const w of pair) w.pair = {memory,names};
+    }
+    flows = [...builtins,...list.map(w=>({...w,custom:true}))];
     flow = flows.find(w=>w.id===id) || flows[0];
   }
 
@@ -317,10 +326,11 @@ export function createRunpod({api,h,ico,panel,dialog,notice}) {
     const target = root;
     const result = await call(action,payload);
     if (!target.isConnected || root!==target) return;
-    setFlows(result.flows,result.id,result.bundled);
+    setFlows(result,result.id);
+    data.libraryError=null;
     render();
-    $('#flow-details').scrollIntoView({block:'center'});
-    notice(action==='deleteFlow'?'Флоу удалён':'Флоу сохранён в библиотеке');
+    $('#flow-workspace').scrollIntoView({block:'start'});
+    notice(action==='deleteFlow'?'Флоу удалён':action==='resetFlow'?'Исходный флоу восстановлен':'Флоу сохранён в библиотеке');
   }
 
   function render() {
@@ -357,10 +367,11 @@ export function createRunpod({api,h,ico,panel,dialog,notice}) {
     $('#pod-refresh').onclick = () => refresh(true);
     controls = null;
     showFlow = libraryView($('#flow-library'),{
-      all:flows, selected:flow, h, ico,
+      all:flows, selected:flow, ready:flows!==defaults, h, ico,
       choose:w=>{flow=w;controls?.configure(w);},
       save:fields=>changeFlow('saveFlow',fields),
-      remove:id=>changeFlow('deleteFlow',{id,confirm:true})
+      remove:id=>changeFlow('deleteFlow',{id,confirm:true}),
+      reset:id=>changeFlow('resetFlow',{id,confirm:true})
     });
     controls = planner({root,plan,data,h,ico,call,launch});
     controls.configure(flow);
@@ -372,7 +383,7 @@ export function createRunpod({api,h,ico,panel,dialog,notice}) {
     if (busy || data.error || data.initializing || data.sessionsLoading) return;
     if (data.pods.filter(active).length+(data.pending||0)>=(data.maxActive||2)) return notice('Можно запустить не более двух подов.');
     const {name,count,disk,minutes,center}=plan;
-    const files=plan.bundle?['animator_v21_OFM.json','ofm_nsfw_OFM.json']:
+    const files=plan.bundle?flows.filter(w=>w.pair).map(w=>w.file):
       flow.custom||plan.attach?[flow.file]:[];
     if (!data.connection) {
       const same=data.pods.find(p=>active(p)&&p.name===name&&p.workflow===flow.id&&p.gpu===gpu.gpu);
