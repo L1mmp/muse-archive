@@ -74,7 +74,7 @@ def social(key, value):
 
 
 def write(file, value):
-    temp = file.with_name(file.name + "." + uid() + ".tmp")
+    temp = file.with_name(uid() + ".tmp")
     try:
         temp.write_text(json.dumps(value, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         temp.replace(file)
@@ -322,6 +322,9 @@ def save_item(base, data, ident):
             "updated": timestamp(),
             "file": created[0].name if created else old.get("file", ""),
         }
+        if old.get("generation"):
+            require(not created, "Файл генерации нельзя заменить.", 409)
+            item["generation"] = old["generation"]
         if kind == "set":
             gallery = old.get("gallery", []) + [p.name for p in created]
             item.update(gallery=gallery, photoIds=list(dict.fromkeys(refs)), file=gallery[0] if gallery else "")
@@ -388,15 +391,16 @@ def is_mp4(path):
     return False
 
 
-async def save_video(base, query, receive, *, source_id=None):
+async def save_video(base, query, receive, *, source_id=None, generation=None):
     # Each model has its own video directory. A retry should reopen its existing
     # working copy, even if the team has since replaced the MP4 with a final cut.
-    if source_id:
+    if source_id and not generation:
         existing = base / "videos" / source_id / "item.json"
         if existing.is_file():
             return read(existing)
     entry = find(base, query["item"]) if "item" in query else None
     require(not entry or entry.item["kind"] == "video", "Видео не найдено.", 404)
+    require(not entry or not entry.item.get("generation"), "Сохраните новый вариант отдельным файлом.", 409)
     old = entry.item if entry else {"kind": "video", "id": source_id or uid(), "body": "", "url": "", "links": []}
     title = text(query.get("title", old.get("title", "")), 160)
     require(title, "Добавьте название.")
@@ -407,6 +411,11 @@ async def save_video(base, query, receive, *, source_id=None):
         await receive(file)
         require(is_mp4(file), "Файл не соответствует формату MP4.")
         item = dict(old, title=title, file=file.name, updated=timestamp())
+        if generation:
+            previous = stage.parent / item["id"] / "item.json"
+            if previous.is_file():
+                return read(previous)
+            item["generation"] = generation
         if not entry:
             write(stage / "item.json", item)
             stage.rename(stage.parent / item["id"])

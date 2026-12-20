@@ -361,7 +361,7 @@ main:has(.signin) { min-height: 100dvh; display: grid; place-items: center; padd
   #sections { position: static }
   #sections .menu-panel { right: var(--gutter) }
   .menu-panel a,.menu-panel button { min-height: 44px }
-  .mobile-links { display: block; border-bottom: 1px solid var(--line); margin-bottom: 6px; padding-bottom: 6px }
+  .mobile-links { display: grid; grid-template-columns: repeat(2,1fr); border-bottom: 1px solid var(--line); margin-bottom: 6px; padding-bottom: 6px }
   .profile { grid-template-columns: minmax(0,1fr) }
   .profile .preview,.profile .print { grid-row: 1; min-height: 0 }
   .profile .print { aspect-ratio: 3/1 }
@@ -778,4 +778,55 @@ dialog.photo-inspector {
   .photo-controls { gap:4px; font-size:13px }
   .photo-controls span { flex-basis:100%; text-align:center; font-size:12px; margin:0 0 3px }
   .photo-controls button,.photo-controls a { padding:0 6px; min-width:36px }
+}
+
+/* Per-model generation review */
+#generations { padding-bottom:40px }
+#generations .pagehead { margin-top:12px }
+.gen-header,.gen-actions,.gen-row,.gen-intro,#gen-form { display:flex; align-items:center; gap:10px; flex-wrap:wrap }
+.gen-header,.gen-row,.gen-intro { justify-content:space-between }
+.gen-header { padding:24px 0; border-top:1px solid var(--line); gap:18px }
+.gen-header h2,.gen-empty h2 { margin:8px 0; overflow-wrap:anywhere; font-size:21px }
+.gen-header p,.gen-empty p,#gen-form p,.gen-intro span,.gen-grid small { color:var(--muted); line-height:1.55; margin:0; font-size:13px }
+#gen-list { width:auto; max-width:min(100%,290px) }
+#generations .gen-actions { min-width:0; max-width:100% }
+#gen-form,.gen-empty,.gen-grid article,#gen-compare { border:1px solid var(--line); border-radius:14px; background:var(--surface); overflow:hidden }
+#gen-form { padding:18px; align-items:flex-end; margin-bottom:18px }
+#gen-form label { display:grid; gap:6px; flex:1 1 260px; min-width:0; font-size:13px }
+#gen-form input { width:100%; min-width:0 }
+#gen-form p { flex-basis:100% }
+.gen-strip { display:grid; grid-template-columns:repeat(15,1fr); gap:4px; margin-bottom:22px }
+.gen-strip span { padding-top:7px; color:var(--muted); border-top:4px solid var(--line); font:11px var(--mono) }
+.gen-strip .received { color:var(--mint); border-color:currentColor }
+.gen-empty { padding:clamp(28px,6vw,88px) 20px; text-align:center }
+.gen-empty svg { color:var(--iris) }
+.gen-empty p { max-width:400px; margin:auto }
+.gen-intro { margin-bottom:15px }
+.gen-grid { display:grid; gap:16px; grid-template-columns:repeat(auto-fill,minmax(min(255px,100%),1fr)); align-items:start }
+.gen-grid article>a,.gen-grid .video-preview { display:block; width:100%; border-radius:0 }
+.gen-grid .video-preview { display:grid; aspect-ratio:16/10; background:#161616 }
+.gen-grid .video-preview img,.gen-grid .video-preview-motion { object-fit:contain }
+.gen-info { padding:10px 15px 15px }
+.gen-info label,.gen-info summary { font-size:13px; cursor:pointer }
+.gen-info label { display:flex; align-items:center; gap:7px; padding:12px 0 }
+.gen-info input { width:16px; height:16px; accent-color:var(--iris) }
+.gen-info details { border-top:1px solid var(--line); padding-top:12px }
+.gen-info dl { display:grid; grid-template-columns:auto 1fr; gap:6px; font-size:12px; overflow-wrap:anywhere }
+.gen-info dt { color:var(--muted) }
+.gen-info dd { margin:0; text-align:right; font-family:var(--mono) }
+#gen-compare { margin-bottom:24px; padding:12px }
+.gen-players { display:flex; gap:6px; margin-bottom:12px }
+.gen-players figure { flex:1; margin:0; min-width:0; text-align:center; font-size:12px }
+.gen-players figure div { overflow:hidden; background:#111; border-radius:8px; margin-bottom:7px }
+.gen-players video { display:block; width:100%; height:clamp(180px,50vh,600px); object-fit:contain }
+.zoomed .gen-players video { transform:scale(2) }
+#gen-compare input { flex:1; min-width:80px; padding:0; accent-color:var(--iris) }
+#gen-compare output { font:13px var(--mono) }
+#gen-compare [aria-pressed=true] { color:var(--iris); border-color:currentColor }
+@media(max-width:620px){
+  .gen-players video { height:clamp(150px,54vw,295px) }
+  #gen-compare .gen-actions { gap:6px }
+  #gen-compare button { padding:7px; font-size:12px }
+  #gen-compare input { flex-basis:55% }
+  .gen-strip { gap:2px }
 }

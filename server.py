@@ -22,6 +22,7 @@ from yarl import URL
 import accounts
 import admin
 import archive
+import generations
 import board
 import feed
 import metadata
@@ -33,6 +34,7 @@ PUBLIC = {
     "index.html",
     "style.css",
     "app.js",
+    "generations.js",
     "task-drag.js",
     "admin.js",
     "runpod.js",
@@ -62,6 +64,7 @@ TYPES = {
 }
 LIMITS = {
     "/api/tokens": 1024,
+    "/api/generations": 2048,
     "/api/tasks": 65536,
     "/api/guideline": MIB,
     "/api/admin": 7 * MIB,
@@ -345,6 +348,7 @@ class Muse:
         self.vault = archive.Vault(vault)
         self.db = accounts.connect(path)
         board.initialize(self.db)
+        generations.initialize(self.db)
         self.photos = feed.PhotoFeed(self.db, self.vault.path)
         self.feed = feed.Feed(self.db, self.vault.path)
         self.auth = accounts.Auth(self.db, bool(origin))
@@ -397,11 +401,20 @@ class Muse:
         model = req.query.get("model", "default")
         public_auth = route in ("/api/auth/login", "/api/auth/logout")
         private = route.startswith(("/image/", "/api/")) and not public_auth
-        login = self.auth.session(req) if private else None
-        if public_auth or route in ("/api/tokens", "/api/update", "/api/admin/runpod"):
+        delivery = route == "/api/generations/upload"
+        if delivery:
+            require(method == "POST" and not req.query_string, "Нужен POST без параметров.", 400)
+            req["run"] = generations.authorize(self.db, req)
+            model = req["run"]["model"]
+        login = self.auth.session(req) if private and not delivery else None
+        if public_auth or route in ("/api/generations", "/api/tokens", "/api/update", "/api/admin/runpod"):
             require("Authorization" not in req.headers, "Доступно только через сайт.", 403)
 
         def check():
+            if delivery:
+                require(generations.authorize(self.db, req) == req["run"], "Приём закрыт.", 401)
+                self.vault.record(model)
+                return
             require(self.auth.session(req) == login, "Войдите в архив.", 401)
 
         if (
@@ -429,7 +442,7 @@ class Muse:
             return await self.get(req, login, model, check)
         require(method == "POST", "Запрос отклонён.", 403)
         telegram = route == "/api/admin/telegram"
-        video = route in ("/api/videos", "/api/feed/videos")
+        video = delivery or route in ("/api/videos", "/api/feed/videos")
         meta = re.fullmatch("/api/metadata/(info|preview|apply|restore)", route)
         item = route == "/api/items" or route.startswith("/api/items/")
         if telegram:
@@ -449,7 +462,7 @@ class Muse:
                 self.auth.logout(req, response)
             return response
         require(route in LIMITS or telegram or video or meta or item, "Материал не найден.", 404)
-        if route in ("/api/admin", "/api/admin/logs", "/api/admin/runpod", "/api/tokens"):
+        if route in ("/api/generations", "/api/admin", "/api/admin/logs", "/api/admin/runpod", "/api/tokens"):
             require(req.headers.get("Origin") == origin, "Запрос отклонён.", 403)
         if self.updates.busy(self.updates.state()):
             raise Problem(
@@ -513,6 +526,7 @@ class Muse:
                     "model": profile,
                     "items": [e.item for e in archive.entries(base)],
                     "favorites": self.auth.favorites(login, model),
+                    "generations": generations.runs(self.db, model),
                 }
             )
         if route.startswith("/image/"):
@@ -544,11 +558,17 @@ class Muse:
             return web.json_response(result, status=201)
         if meta or video:
             base, _ = self.vault.record(model)
+            if route == "/api/generations/upload":
+                receipt = await generations.deliver(base, req["run"], req, upload)
+                self.events.changed()
+                return web.json_response(receipt, status=200)
             if video:
                 result = await archive.save_video(base, req.query, upload)
                 self.events.changed()
                 return web.json_response(result, status=200 if "item" in req.query else 201)
             entry = archive.find(base, req.query.get("item"))
+            require(not entry.item.get("generation") or meta[1] == "info",
+                    "Сохраните отдельную копию для изменения метаданных.", 409)
             target = entry.media(req.query.get("file"))
             if meta[1] == "preview":
                 with tempfile.TemporaryDirectory(prefix="muse-sample-") as directory:
@@ -567,6 +587,11 @@ class Muse:
 
         data = await body(req, LIMITS.get(route, 65 * MIB))
         check()
+        if route == "/api/generations":
+            self.vault.record(model)
+            result = generations.change(self.db, model, data)
+            self.events.changed()
+            return web.json_response(result)
         if route == "/api/admin/runpod":
             result = await self.runpod.handle(data, check, login)
             return web.json_response(result, headers={"Cache-Control": "no-store"})

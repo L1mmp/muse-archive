@@ -1,5 +1,6 @@
 import { mountGuideline } from './guideline.js';
 import { createAdmin } from './admin.js';
+import { mountGenerations } from './generations.js';
 import { mountFeed } from './feed.js';
 import { enableTaskDrag } from './task-drag.js';
 import MarkdownIt from './markdown-it.js';
@@ -87,7 +88,7 @@ const route = () => location.hash.slice(1) || 'overview';
 const inAdmin = () => route().split('/')[0] === 'admin';
 const inFeed = () => ['feed','photos'].includes(route().split('/')[0]) || route() === 'knowledge/videos';
 let admin, archiveHash = '#overview';
-let feed;
+let feed, generations=[];
 const modelId = new URLSearchParams(location.search).get('model') ?? 'default';
 function modelUrl(path, id=modelId) {
   const url = new URL(path, location.origin);
@@ -145,12 +146,12 @@ function load(live=false){
     const initial=$('.masthead').hidden;
     emptyArchive=!snapshot.model.name;
     pendingSwitch=false;
-    const changed=JSON.stringify(snapshot.items)!==JSON.stringify(items) ||
+    const changed=JSON.stringify(snapshot.generations || [])!==JSON.stringify(generations) || JSON.stringify(snapshot.items)!==JSON.stringify(items) ||
       JSON.stringify(snapshot.model)!==JSON.stringify(model);
     const saved = new Set(snapshot.favorites || []);
     const favoritesChanged = saved.size!==favorites.size || [...saved].some(id=>!favorites.has(id));
     favorites=saved;
-    ({items,model}=snapshot);
+    ({items,model,generations=[]}=snapshot);
     $('.masthead').hidden=false;
     if(initial || changed || !live) render(!initial);
     else if(inFeed()) await feed?.refresh();
@@ -223,6 +224,7 @@ function showLogin(){
   taskRequest++;
   emptyArchive=pendingSwitch=false;
   favorites.clear();
+  generations=[];
   libraryState.clear();
   events?.close();
   events=serverRevision=undefined;
@@ -266,7 +268,7 @@ const sectionGroups = [
   ['', shortcuts],
   ['База знаний', [['knowledge/videos','Видеоисходники','reels']]],
   ['Архив', [['library','Материалы','folder'], ['favorites','Избранное','heart'], ['map','Карта связей','map']]],
-  ['Работа с моделью', [['spec','Мастер-спека','spec'], ['guide','Чеклист генерации','checklist'], ['guideline','Гайдлайн','lore']]]
+  ['Работа с моделью', [['generations','Генерации','layers'], ['spec','Мастер-спека','spec'], ['guide','Чеклист генерации','checklist'], ['guideline','Гайдлайн','lore']]]
 ];
 $('#sections').insertAdjacentHTML('beforebegin',shortcuts.map(([id,text])=>`<a href="#${id}">${text}</a>`).join(''));
 $('#sections').insertAdjacentHTML('beforebegin',`<a href="#photos" aria-label="Фотолента" title="Фотолента">${ico('photo',20)}<span>Фотолента</span></a><a href="#feed" aria-label="Видеолента" title="Видеолента">${ico('reels',20)}<span>Видеолента</span></a>`);
@@ -672,7 +674,7 @@ function overview(){
       <span class="eyebrow">Профиль модели</span>
       <h1>${h(model.name)}</h1>${model.body?`<p>${h(specSummary(model.body))}</p>`:''}
       ${socialLinks(model,true)}
-      <div class="profile-actions">${addButton()}<a class="text-action" href="#spec">Мастер-спека ${ico('arrow',15)}</a></div>
+      <div class="profile-actions">${addButton()}<a class="secondary" href="#generations">${ico("layers",16)}Генерации</a><a class="text-action" href="#spec">Мастер-спека ${ico('arrow',15)}</a></div>
       <div class="metrics">${stats.map(([url,label,value])=>`<a href="#${url}"><span>${label}</span><strong>${value}</strong></a>`).join('')}</div>
     </div>
     ${photo?`<a class="preview" href="#item/${photo.id}" aria-label="Открыть мастер-фото"><img src="${imageUrl(photo)}" alt="${h(photo.title)}"><span>${ico('arrow',17)}</span></a>`:`<div class="print" aria-hidden="true">${lineArt()}</div>`}
@@ -914,7 +916,7 @@ function detailInfo(i){
  const extension=i.file?.split('.').pop();
  const download=i.file && i.kind!=='set'
    ? `<a class="secondary" href="${video?videoUrl(i):imageUrl(i)}" download="${h(i.title.replace(/\.(mp4|png|jpe?g|webp)$/i,'')+'.'+extension)}">${video?'Скачать MP4':'Скачать фото'}</a>` : '';
- return `<p class="bodytext">${h(i.body)}</p><div class="detail-actions">${i.kind==='prompt'?'<button class="secondary" id="copyPrompt">'+ico('copy',15)+'Копировать промпт</button>':''}${i.url?`<a class="secondary" href="${h(i.url)}" target="_blank" rel="noopener noreferrer">Открыть источник ${ico('arrow',15)}</a>`:''}${download}${download?'<button type="button" class="secondary" id="file-meta">Метаданные</button>':''}</div>`;
+ return `<p class="bodytext">${h(i.body)}</p><div class="detail-actions">${i.kind==='prompt'?'<button class="secondary" id="copyPrompt">'+ico('copy',15)+'Копировать промпт</button>':''}${i.url?`<a class="secondary" href="${h(i.url)}" target="_blank" rel="noopener noreferrer">Открыть источник ${ico('arrow',15)}</a>`:''}${download}${download&&!i.generation?'<button type="button" class="secondary" id="file-meta">Метаданные</button>':''}</div>`;
 }
 function detailMedia(i){
  if(i.kind==='set') return galleryView(i);
@@ -973,6 +975,15 @@ function render(live=false){
        <button data-filter="all">Все</button><button data-filter="me">Мои</button><button data-filter="partner">Напарника</button>
      </div><span id="task-progress" role="status"></span></div>
      <div id="board"><p class="empty">Загружаем задачи…</p></div>`;
+ }
+ else if(r==='generations'){
+   document.title='Генерации · Muse Archive';
+   if(live && $('#generations')) return $('#generations').refresh(items,generations);
+   $('#main').innerHTML='<section id="generations"></section>';
+   mountGenerations($('#generations'),{api,h,ico,notice,modelName:model.name,videoUrl,videoPreview,
+     favoriteButton,syncVideoPreviews,refreshLive});
+   $('#generations').refresh(items,generations);
+   return;
  }
  else if(r==='guideline'){
    document.title='Гайдлайн · Muse Archive';
@@ -1754,6 +1765,7 @@ function editItem(i){
  const r=route(), activeKind=i?.kind || (r.startsWith('folder/')?r.slice(7):r==='spec'?'prompt':'photo');
  panel(i?'Редактировать материал':'Новый материал',`<form id="form"><label>Папка<select name="kind" ${i?'disabled':''}>${Object.entries(types).map(([k,t])=>`<option value="${k}" ${k===activeKind?'selected':''}>${t[0]}</option>`).join('')}</select></label><label>Название<input name="title" maxlength="160" required value="${h(i?.title)}"></label><label>Текст материала<textarea name="body" rows="4" maxlength="100000">${h(i?.body)}</textarea></label><label>Внешняя ссылка<input type="url" name="url" placeholder="https://" maxlength="4000" value="${h(i?.url)}"></label><label><span id="file-label"></span><input name="file" type="file"></label><fieldset id="archive-photos"><legend>Включить мастер-фото в галерею</legend>${items.filter(j=>j.kind==='photo'&&j.file).map(j=>`<label class="check"><input type="checkbox" name="photoIds" value="${j.id}" ${i?.photoIds?.includes(j.id)?'checked':''}>${h(j.title)}</label>`).join('')}</fieldset><fieldset><legend>Связать с материалами</legend>${items.filter(j=>j.id!==i?.id).map(j=>`<label class="check"><input type="checkbox" name="links" value="${j.id}" ${i?.links.includes(j.id)?'checked':''}>${h(j.title)} <small>· ${types[j.kind][1]}</small></label>`).join('')}</fieldset><label id="video-progress" hidden>Загрузка MP4<progress></progress></label>${footer}`);
  const form=$('#form'), picker=form.elements.file;
+ if(i?.generation) picker.closest('label').hidden=true;
  let uploadedVideo, uploadedFile;
  if(!i) {
    const label=document.createElement('label');
