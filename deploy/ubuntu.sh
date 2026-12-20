@@ -138,7 +138,7 @@ origin=${requested_origin:-$previous_origin}
 [[ $port =~ ^[1-9][0-9]{0,4}$ ]] && (( port >= 1024 && port <= 65535 )) || fail "Invalid loopback port."
 echo "Muse Archive step: files"
 for file in "${app_files[@]}"; do
-  install -m 0644 "$src/$file" "$stage/app/$file"
+  install -D -m 0644 "$src/$file" "$stage/app/$file"
 done
 echo "Muse Archive step: venv"
 python_bin="$app/.venv/bin/python"
@@ -227,6 +227,7 @@ if [[ ! -e $connection_key && ! -L $connection_key ]]; then
   staged+=("$stage/connections.key")
 fi
 for file in "${app_files[@]}"; do
+  install -d -m 0755 "$(dirname "$app/$file")"
   targets+=("$app/$file")
   staged+=("$stage/app/$file")
 done

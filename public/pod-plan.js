@@ -25,6 +25,8 @@ function hardware(memory) {
   </svg>`;
 }
 
+const h3Image = {name:'ComfyUI 0.48.0',image:'runpod/comfyui:4.2.1-comfyuiv0.48.0-cuda13.2',cuda:'13.2',
+  setup:'Muse установит H3 Turbo, узлы и 9 файлов моделей (≈46 ГБ). Оплата идёт и во время установки.'};
 const templates = {
   ready:{name:'ComfyUI Ready',image:'jkhlk/comfyui-ready',cuda:'12.8'},
   comfy:{name:'ComfyUI 0.46.0',image:'runpod/comfyui:4.1.1-comfyuiv0.46.0-cuda13.2',cuda:'13.2'}
@@ -304,7 +306,9 @@ export function planner({root,plan,data,h,ico,call,launch}) {
     const pair=plan.template==='ready' && selected.pair;
     if (!pair) plan.bundle=false;
     const baseMemory=selected.baseMemory||selected.memory;
-    flow={...selected,baseMemory,memory:plan.bundle?pair.memory:baseMemory};
+    const h3=(selected.custom?selected.profile:selected.id)==='h3_turbo';
+    flow={...selected,h3,baseMemory,memory:plan.bundle?pair.memory:baseMemory};
+    $('[data-template=comfy]').textContent=h3?h3Image.name:templates.comfy.name;
     if (pair) $('#pod-bundle small').textContent=pair.names+' · от '+pair.memory+' ГБ VRAM';
     $('#pod-bundle').hidden=!pair;
     press('#pod-bundle',!!plan.bundle);
@@ -314,22 +318,24 @@ export function planner({root,plan,data,h,ico,call,launch}) {
     clearSuggestion();
     const available=data.gpus.filter(g=>!reason(g,flow,plan.count));
     gpu=available.find(g=>g.id===plan.gpu);
-    if (fallback && !gpu && plan.count===1) gpu=available[0];
+    if (fallback && !gpu && plan.count===1)
+      gpu=h3?available.find(g=>g.gpu==='RTX PRO 6000')||available[0]:available[0];
     if (gpu) plan.gpu=gpu.id;
     search.value='';
     cards();
     const current=$('#pod-gpu [aria-pressed=true]');
     if (current) $('#pod-gpu').scrollTop=current.offsetTop-$('#pod-gpu').offsetTop;
+    if (h3 && (plan.template!=='comfy'||plan.count!==1) && !loading) reload('comfy',1);
   }
 
   function cards() {
     const {template,count,cpu,all}=plan;
-    const image=templates[template];
+    const image=flow.h3?h3Image:templates[template];
     for (const button of scope.querySelectorAll('[data-template]'))
       button.setAttribute('aria-pressed',String(template===button.dataset.template));
     $('#pod-image').innerHTML=`<b>${image.name} · CUDA ${image.cuda}</b><code>${image.image}</code>
-      <small>${template==='ready'?'Профиль · '+h(flow.custom?flow.profile||'ComfyUI':flow.id):
-        'Шаблон 4.1.1 без профиля OFM. Модели и ноды установите отдельно.'}</small>`;
+      <small>${image.setup||(template==='ready'?'Профиль · '+h(flow.custom?flow.profile||'ComfyUI':flow.id):
+        'Шаблон 4.1.1 без профиля OFM. Модели и ноды установите отдельно.')}</small>`;
     press('#cpu-tab',cpu);
     press('#gpu-tab',!cpu);
     press('#gpu-all',all);
@@ -413,14 +419,16 @@ export function planner({root,plan,data,h,ico,call,launch}) {
 
   function checkout() {
     const {template,count,minutes,center,cpu}=plan;
-    const image=templates[template];
+    const image=flow.h3?h3Image:templates[template];
     const volume=data.volumes?.find(v=>v.id===plan.volume);
     const diskPrice=monthlyDiskPrice(data,center);
     const diskRate=diskCost(plan.disk,diskPrice??undefined);
     const compute=(gpu?.rate||0)*count;
     const total=compute+diskRate;
     const missingCenter=center&&!gpu?.centers?.some(dc=>dc.id===center);
-    const preferences=!memory.validity.valid||!budget.validity.valid?'Проверьте параметры подбора GPU.':
+    const preferences=flow.h3&&(template!=='comfy'||count!==1)?'Для H3 выберите ComfyUI 0.48.0 и одну GPU.':
+      flow.h3&&plan.disk<150?'Для H3 нужен диск от 150 ГБ.':
+      !memory.validity.valid||!budget.validity.valid?'Проверьте параметры подбора GPU.':
       gpu && memory.valueAsNumber>gpu.memory?'У выбранной карты меньше VRAM, чем вы указали. Подберите другую карту.':
       budget.valueAsNumber<total?'Стоимость пода с диском превышает бюджет. Подберите другую карту или измените бюджет.':'';
     const limit=data.pods.filter(p=>['PROVISIONING','STARTING','RUNNING'].includes(p.status)).length+(data.pending||0)>=(data.maxActive||2);
@@ -431,14 +439,14 @@ export function planner({root,plan,data,h,ico,call,launch}) {
       button.setAttribute('aria-pressed',button.dataset.gpu===gpu?.id);
     for (const button of scope.querySelectorAll('[data-minutes]'))
       button.setAttribute('aria-pressed',+button.dataset.minutes===minutes);
-    for (const button of scope.querySelectorAll('[data-template]')) button.disabled=loading;
+    for (const button of scope.querySelectorAll('[data-template]')) button.disabled=loading||(flow.h3&&button.dataset.template==='ready');
     $('#gpu-label').textContent=cpu?'CPU':gpu?.gpu||'Количество GPU';
     $('#gpu-count').textContent=count+' GPU';
     auto.disabled=loading;
     memory.readOnly=budget.readOnly=loading;
     $('#pod-bundle').disabled=loading;
     $('#gpu-less').disabled=loading||cpu||count<=1;
-    $('#gpu-more').disabled=loading||cpu||!gpu||count>=(gpu?.max||1);
+    $('#gpu-more').disabled=loading||flow.h3||cpu||!gpu||count>=(gpu?.max||1);
     $('#pod-launch').disabled=loading||!!error||!!data.error;
     const line=(name,value)=>`<div><span>${name}</span><b>${h(value)}</b></div>`;
     $('#pod-spec').innerHTML=`<b>${h(plan.name)} · ${image.name}</b>

@@ -6,12 +6,14 @@ import os
 import struct
 import tempfile
 import unittest
+import zipfile
 import zlib
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import accounts
+from pipelines.h3 import boot, install
 import pod_lora
 import runpod
 from common import Problem, uid
@@ -32,6 +34,46 @@ GPU = {
 
 
 class ConnectionTests(unittest.IsolatedAsyncioTestCase):
+    def test_h3_boot_starts_weights_before_comfy_and_preserves_userdata(self):
+        payload = {"env": {}}
+        runpod.h3_setup(payload)
+        with tempfile.TemporaryDirectory() as tmp:
+            workspace = Path(tmp)
+            package = workspace / "trusted"
+            root = workspace / "runpod-slim/ComfyUI"
+            state = workspace / "muse-h3"
+            state.mkdir()
+            (state / "done").touch()
+            existing = root / "input/example.png"
+            existing.parent.mkdir(parents=True)
+            existing.write_bytes(b"untouched")
+            order = []
+
+            def start_download(args, **kw):
+                self.assertEqual(args[-2:], [str(root), str(state)])
+                self.assertTrue((root / "custom_nodes/muse_h3_fps/__init__.py").is_file())
+                self.assertTrue((root / "custom_nodes/muse_h3_monitor/web/monitor.js").is_file())
+                self.assertFalse((state / "done").exists())
+                self.assertFalse(any(k.startswith("MUSE_H3_BUNDLE_") for k in os.environ))
+                order.append("download")
+
+            with patch.dict(os.environ, payload["env"]), patch("tempfile.mkdtemp", return_value=str(package)), \
+                    patch("subprocess.Popen", side_effect=start_download), \
+                    patch("os.execv", side_effect=lambda path, args: order.append(path)):
+                boot.launch(workspace, "/start.sh")
+            self.assertEqual(order, ["download", "/start.sh"])
+            self.assertEqual(existing.read_bytes(), b"untouched")
+            self.assertFalse((state / "failed").exists())
+
+    def test_h3_readiness_requires_editor_catalog_and_all_weights(self):
+        nodes = dict.fromkeys(["MuseH3Finish", "MuseH3Prepare", "MuseH3Canvas"], {})
+        records = [{"name": "weights.safetensors"}]
+        responses = [io.BytesIO(json.dumps(data).encode()) for data in
+                     (nodes, {**nodes, "UNETLoader": ["weights.safetensors"]})]
+        with patch.object(install, "urlopen", side_effect=responses) as get, patch.object(install.time, "sleep"):
+            install.wait_for_editor(records)
+        self.assertEqual(get.call_count, 2)
+
     async def test_comfy_probe_rejects_proxy_pages_and_never_uses_a_key(self):
         async def chunks(body):
             yield body
@@ -375,6 +417,44 @@ class RunpodTests(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn(password, json.dumps(info))
         self.assertEqual(payload["image"], "runpod/comfyui:4.1.1-comfyuiv0.46.0-cuda13.2")
 
+    async def test_h3_installs_bundled_graph_and_trusted_nodes_only(self):
+        auth = await self.connect()
+        args = dict(auth, workflow=runpod.H3, gpu="L40S", rate=1.09, requestId=uid(),
+                    template="comfy", disk=150)
+        with self.assertRaises(Problem):
+            await self.request("create", **args)
+        with patch.dict(GPU, memory=96):
+            for change in (dict(template="ready"), dict(count=2), dict(disk=149), dict(bundle=True)):
+                with self.assertRaises(Problem):
+                    await self.request("create", **(args | change))
+            pod = await self.request("create", **args)
+        payload = self.requests[-1][1]
+        self.assertEqual(payload["image"], runpod.H3_IMAGE)
+        self.assertEqual(payload["env"]["WORKFLOW_ID"], runpod.H3)
+        self.assertEqual(payload["gpu"]["minRamPerGpu"], 80)
+        self.assertNotIn(payload["env"]["COMFYUI_PASSWORD"], json.dumps(pod))
+        await asyncio.gather(*self.provider.client.tasks)
+        graph, = [body["command"] for path, body, *_ in self.requests if path.endswith("/exec")]
+        self.assertEqual(graph[3], runpod.H3_FILE)
+        workflow = json.loads(zlib.decompress(base64.b64decode("".join(graph[4:]))))
+        nodes = {n["id"]: n for n in workflow["nodes"]}
+        for ident in (718, 727, 174):
+            self.assertFalse(nodes[ident]["widgets_values"][0])
+        self.assertIn("<Picture 2>", nodes[138]["widgets_values"][0])
+        self.assertEqual(payload["entrypoint"][-3:], ["/usr/bin/python3", "-I", "-c"])
+        compile(payload["cmd"][0], "<installer>", "exec")
+        encoded = "".join(v for k, v in sorted(payload["env"].items()) if k.startswith("MUSE_H3_BUNDLE_"))
+        with zipfile.ZipFile(io.BytesIO(base64.b64decode(encoded))) as bundle:
+            self.assertEqual(set(bundle.namelist()), {"models.json", "install.py", "muse_h3_fps/__init__.py",
+                "muse_h3_monitor/__init__.py", "muse_h3_monitor/web/monitor.js"})
+            self.assertEqual(len(json.loads(bundle.read("models.json"))), 9)
+        with patch("runpod.comfy_status", return_value="ready"):
+            info = await self.request("startup", id="testpod", **auth)
+        self.assertEqual(info["models"], "done")
+        self.assertTrue(info["hasPassword"])
+        self.assertEqual(info["filename"], runpod.H3_FILE)
+        self.assertNotIn("preload", info)
+
     async def test_two_ofm_tabs_install_before_link(self):
         graph = {"nodes": [{"type": "Test"}]}
         with tempfile.TemporaryDirectory() as directory:
@@ -382,7 +462,7 @@ class RunpodTests(unittest.IsolatedAsyncioTestCase):
                 (Path(directory) / name).write_text(json.dumps(graph))
             with patch.dict("os.environ", MUSE_RUNPOD_WORKFLOWS=directory):
                 self.provider.files = runpod.bundled_graphs()
-        self.assertEqual((await self.request("library"))["bundled"], ["animator_v21", "ofm_nsfw"])
+        self.assertCountEqual((await self.request("library"))["bundled"], ["animator_v21", "ofm_nsfw", runpod.H3])
         auth = await self.connect()
         args = dict(auth, workflow="ofm_nsfw", gpu="L40S", rate=1.09, requestId=uid(), bundle=True, template="ready")
         with patch.dict(GPU, memory=24), self.assertRaises(Problem):

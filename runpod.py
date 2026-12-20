@@ -1,6 +1,7 @@
 """Runpod REST v2. Shared connections are restored locally before any provider requests."""
 import asyncio
 import base64
+import io
 import json
 import math
 import os
@@ -8,6 +9,7 @@ from pathlib import Path
 import secrets
 import re
 import time
+import zipfile
 import zlib
 from urllib.parse import quote, unquote, urlsplit
 
@@ -17,7 +19,13 @@ from common import ROOT, Problem, require, timestamp, uid
 from secret_store import SecretStore
 
 IMAGE = "jkhlk/comfyui-ready@sha256:0a90793be6dd28c730e97d1a6c2bd77f2a331ddf64a84c24a7c78b900cf6d456"
-WORKFLOWS = {"animator_v21": 48, "animator_v25": 48, "ofm_nsfw": 24}
+H3 = "h3_turbo"
+H3_IMAGE = "runpod/comfyui:4.2.1-comfyuiv0.48.0-cuda13.2"
+H3_ROOT = ROOT / "pipelines/h3"
+H3_FILE = "Muse_H3_Turbo_Face_Body.json"
+H3_INSTALL_FILES = ("install.py", "models.json", "muse_h3_fps/__init__.py",
+                    "muse_h3_monitor/__init__.py", "muse_h3_monitor/web/monitor.js")
+WORKFLOWS = {"animator_v21": 48, "animator_v25": 48, "ofm_nsfw": 24, H3: 96}
 GRAPH_FILES = {"animator_v21": "animator_v21_OFM.json", "ofm_nsfw": "ofm_nsfw_OFM.json"}
 TEMPLATES = {
     "ready": (IMAGE, "12.8"),
@@ -86,6 +94,8 @@ def encode_graph(graph):
 def bundled_graphs():
     directory = os.getenv("MUSE_RUNPOD_WORKFLOWS")
     result = {}
+    if (H3_ROOT / H3_FILE).is_file():
+        result[H3] = encode_graph(json.loads((H3_ROOT / H3_FILE).read_text(encoding="utf-8")))
     if directory:
         for ident, name in GRAPH_FILES.items():
             path = Path(directory) / name
@@ -95,6 +105,20 @@ def bundled_graphs():
             except (OSError, ValueError, RecursionError, Problem):
                 continue
     return result
+
+
+def h3_setup(payload):
+    # Only ship the reviewed installer. User graphs are transferred separately as data.
+    bundle = io.BytesIO()
+    with zipfile.ZipFile(bundle, "w", zipfile.ZIP_DEFLATED) as archive:
+        for name in H3_INSTALL_FILES:
+            archive.write(H3_ROOT / name, name)
+    encoded = base64.b64encode(bundle.getvalue()).decode()
+    for i in range(0, len(encoded), 3000):
+        payload["env"][f"MUSE_H3_BUNDLE_{i//3000:03d}"] = encoded[i:i+3000]
+    # Keep the official image's init and auth proxy. The installer starts before /start.sh.
+    payload["entrypoint"] = ["/usr/bin/tini", "-s", "-g", "--", "/usr/bin/python3", "-I", "-c"]
+    payload["cmd"] = [(H3_ROOT / "boot.py").read_text(encoding="utf-8")]
 
 
 class Library:
@@ -431,6 +455,9 @@ class Client:
             graphs = [(k, files[k]) for k in GRAPH_FILES]
             profile = ",".join(GRAPH_FILES)
             memory = max(minimums[k] for k in GRAPH_FILES)
+        elif flow == H3:
+            require(H3 in files, "Граф H3 отсутствует на сервере Muse.", 503)
+            graphs = [(Path(H3_FILE).stem, files[H3])]
         elif data.get("attach"):
             require(not custom and flow in files, "Файл флоу недоступен. Обновите страницу.")
             graphs = [(flow, files[flow])]
@@ -444,6 +471,12 @@ class Client:
         require(isinstance(name, str) and 1 <= len(name.strip()) <= 100 and name.isprintable(),
                 "Введите имя пода длиной до 100 символов.")
         require(type(disk) is int and disk >= 1, "Проверьте размер диска.")
+        if profile == H3:
+            require(all((H3_ROOT / name).is_file() for name in (*H3_INSTALL_FILES, "boot.py")),
+                    "На сервере Muse отсутствуют файлы установки H3.", 503)
+            require(template == "comfy" and count == 1 and disk >= 150,
+                    "Для H3 выберите ComfyUI 0.48.0, одну GPU и диск от 150 ГБ.")
+            image = H3_IMAGE
         gpu = next((g for g in await self.catalog(template, count) if g["id"] == data.get("gpu")), None)
         require(gpu and gpu["manufacturer"] == "NVIDIA" and gpu["stock"] in STOCK and count <= gpu["max"]
                 and gpu["memory"] >= memory and gpu["rate"] == amount(data.get("rate")),
@@ -453,6 +486,10 @@ class Client:
                    "ports": ["8188/http"], "env": {"WORKFLOW_ID": profile} if profile and template == "ready" else {}}
         if template == "comfy":
             payload["env"]["COMFYUI_PASSWORD"] = secrets.token_urlsafe(24)
+        if profile == H3:
+            payload["gpu"]["minRamPerGpu"] = 80
+            payload["env"]["WORKFLOW_ID"] = H3
+            h3_setup(payload)
         if center is not None:
             require(any(dc["id"] == center for dc in gpu["centers"]),
                     "В этом дата-центре нет выбранной конфигурации. Обновите список.", 409)
@@ -538,6 +575,12 @@ class Client:
     def observe(self, row, nonce):
         record = self.launches.get(nonce)
         if not record:
+            env = row.get("env") or {}
+            if (nonce and row.get("image") == H3_IMAGE and env.get("WORKFLOW_ID") == H3
+                    and row.get("status") in ACTIVE and env.get("COMFYUI_PASSWORD")):
+                ident = pod_info(row)["id"]
+                self.editor_passwords[ident] = env["COMFYUI_PASSWORD"]
+                self.transfers.setdefault(ident, {"h3": True, "hasPassword": True, "models": "waiting"})
             return
         pod = pod_info(row)
         if record["id"] and record["id"] != pod["id"]:
@@ -555,6 +598,8 @@ class Client:
             if template == "comfy":
                 self.editor_passwords[ident] = record.pop("password")
                 state["hasPassword"] = True
+                if profile == H3:
+                    state.update(h3=True, models="waiting")
             elif profile:
                 state["models"] = "waiting"
             if graphs:
@@ -609,6 +654,17 @@ class Client:
             return
         self.install_checks[ident] = time.monotonic() + 15
         try:
+            if state.get("h3"):
+                status = await self.execute(ident, [
+                    "from pathlib import Path; p=Path('/workspace/muse-h3'); log=p/'install.log'; "
+                    "names={line for line in log.read_text().splitlines() if line.startswith('verified ')} "
+                    "if log.exists() else set(); "
+                    "print('error' if (p/'failed').exists() else 'done' if (p/'done').exists() else len(names))"])
+                if status in ("done", "error"):
+                    state["models"] = status
+                elif len(status) == 1 and status in "0123456789":
+                    state["verifiedModels"] = int(status)
+                return
             status = await self.execute(ident, [
                 "import os; f=open('/workspace/install.log','rb'); "
                 "f.seek(max(0,os.fstat(f.fileno()).st_size-16384)); text=f.read(); "

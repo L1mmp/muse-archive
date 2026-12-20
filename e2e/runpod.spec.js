@@ -16,6 +16,25 @@ const open = async page => {
   await page.getByRole('link', {name:'Runpod'}).click();
 };
 
+test('H3 prepares the two-photo graph with a compatible ComfyUI template', async ({page})=>{
+  await open(page);
+  await page.getByRole('button',{name:/MiniMax H3 Turbo/}).click();
+  await expect(page.locator('#flow-details')).toContainText('без обрезки');
+  await expect(page.locator('#pod-config')).toContainText('Muse_H3_Turbo_Face_Body.json');
+  await expect(page.locator('[data-template=comfy]')).toHaveAttribute('aria-pressed','true');
+  await expect(page.locator('[data-template=ready]')).toBeDisabled();
+  await expect(page.locator('#pod-image')).toContainText('comfyuiv0.48.0');
+  await expect(page.locator('#gpu-more')).toBeDisabled();
+  await expect(page.locator('#pod-spec')).toContainText('RTX PRO 6000');
+  await page.locator('#pod-disk').fill('120');
+  await expect(page.locator('#pod-launch')).toBeDisabled();
+  await page.locator('#pod-disk').fill('150');
+  await expect(page.locator('#pod-launch')).toBeEnabled();
+  await page.getByRole('button',{name:/Animator V2.5/}).click();
+  await expect(page.locator('[data-template=ready]')).toBeEnabled();
+  await expect(page.locator('#pod-image')).toContainText('comfyuiv0.46.0');
+});
+
 test('Demo uses local timers, GPU minimums and separate sessions', async ({page}) => {
   await open(page);
   await expect(page.locator('#pod-config')).toContainText('animator_v21_OFM.json');
@@ -76,6 +95,24 @@ test('Demo walks through startup and reveals the editor only when ready',async (
   await page.clock.fastForward(2000);
   await expect(page.locator('[data-step=done]')).toHaveCount(5);
   await expect(page.locator('.pod-session a')).toBeVisible();
+});
+
+test('H3 waits for models before linking to the preloaded graph',async ({page})=>{
+  const pod={id:'mockh3',name:'H3',status:'RUNNING',comfy:true,workflow:'h3_turbo',h3:true,
+    startedAt:'2026-01-01T00:00:00Z',models:'waiting',transfer:'done',filename:'Muse_H3_Turbo_Face_Body.json'};
+  let probes=0;
+  await page.route('**/api/admin/runpod',route=>{
+    const {action}=route.request().postDataJSON();
+    const results={state:{connection:'mock',gpus:[],pods:[pod]},library:{flows:[]}};
+    if (action==='startup') results.startup={...pod,editor:'ready',models:++probes===1?'waiting':'done',verifiedModels:7};
+    return route.fulfill({json:results[action]});
+  });
+  await page.clock.install();
+  await open(page);
+  await expect(page.locator('.rp-startup')).toContainText('7 из 9');
+  await expect(page.locator('.pod-session a')).toHaveCount(0);
+  await page.clock.fastForward(8000);
+  await expect(page.getByRole('link',{name:'Открыть граф'})).toHaveAttribute('href','https://mockh3-8188.proxy.runpod.net/?muse_h3=1');
 });
 
 test('Live selection uses the region and real stock, then checks ComfyUI separately',async ({page})=>{
@@ -280,7 +317,7 @@ test('Inline library stores a workflow, escapes text and supports editing and de
   await page.locator('#flow-edit').click();
   await page.locator('#flow-delete').click();
   await page.locator('#flow-delete').click();
-  await expect(page.locator('[data-workflow]')).toHaveCount(3);
+  await expect(page.locator('[data-workflow]')).toHaveCount(4);
 });
 
 test('Edit a built-in flow, replace its graph, keep it across text edits and restore defaults',async ({page})=>{
@@ -365,7 +402,7 @@ test('Session list, local workflows and GPU selection work while billing and vol
   });
   await open(page);
   try {
-    await expect(page.locator('[data-workflow]')).toHaveCount(3);
+    await expect(page.locator('[data-workflow]')).toHaveCount(4);
     await expect(page.locator('[data-stop]')).toBeEnabled();
     await expect(page.locator('[data-gpu="one"]')).toBeVisible();
     await expect(page.locator('#pod-note')).toContainText('Загружаем баланс');

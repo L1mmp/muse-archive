@@ -26,6 +26,17 @@ const defaults = [
       ['Fast Groups Bypasser · 16 переключателей','По умолчанию переключатели выключены. В рабочей конфигурации включены Hand Detailer и Face Detailer. Детализация Pussy/Breast, ControlNet для позы и шесть эффектов INSTARAW (в том числе Colour Science, Neural Grain, Pixel Perturb и Camera Simulator) выключены.'],
       ['Промпты INSTARAW','Для генерации промптов нужен ключ Gemini из Google AI Studio или Grok от xAI. Вводите его только в соответствующую ноду на защищённом экземпляре ComfyUI. Не сохраняйте ключ в экспортируемом JSON.']
     ]
+  },
+  {
+    id:'h3_turbo', name:'MiniMax H3 Turbo', kind:'Лицо + фигура + движение',
+    file:'Muse_H3_Turbo_Face_Body.json', memory:96, time:'Видео до 15 с', attached:true,
+    guide:[
+      ['Как работает','H3 Turbo переносит позу из видео на одного человека. Два фото задают внешность через промпт. На сложных ракурсах модель может смешивать черты.'],
+      ['Два фото целиком','№718 · лицо и причёска. №727 · телосложение, пропорции и одежда. Оба изображения подаются без обрезки. Для листа с несколькими ракурсами промпт указывает использовать вид спереди.'],
+      ['Видео и промпт','№174 · загрузите видео с движением до 15 секунд. В №138 уже есть английский промпт. В №725 перечислены нежелательные детали, они добавляются к основному тексту.'],
+      ['Установка на поде','Одна RTX PRO 6000 96 ГБ, диск от 150 ГБ. Muse установит узлы и проверит 9 файлов моделей (около 46 ГБ). Дождитесь готовности H3, откройте граф в Workflows и выберите свои файлы.'],
+      ['Результат','4 шага Turbo. H3 работает при 24 кадрах/с, RIFE доводит частоту до 30 кадров/с. Итоговый MP4 сохраняет пропорции и звук видео. Таймер показывает прогресс и примерное оставшееся время.']
+    ]
   }
 ];
 const hour = 3600000;
@@ -64,6 +75,7 @@ export function createRunpod({api,h,ico,panel,dialog,notice}) {
   function editorUrl(p) {
     if (!data.connection) return '#admin/runpod';
     const base=`https://${p.id}-8188.proxy.runpod.net/`;
+    if (p.h3 && p.models==='done' && p.transfer!=='error' && p.workflow==='h3_turbo') return base+'?muse_h3=1';
     if (p.transfer!=='done'||!p.preload?.length) return base;
     const ids=p.preload.map(id=>encodeURIComponent(id));
     const active=Math.max(0,p.preload.indexOf(p.workflow));
@@ -389,7 +401,7 @@ export function createRunpod({api,h,ico,panel,dialog,notice}) {
     const builtins = defaults.map(w=>{
       const edit = presets.find(p=>p.id===w.id);
       return {...w,...edit,file:edit?.file||w.file,minimum:w.memory,profileName:w.name,
-        edited:!!edit,attached:bundled.includes(w.id)};
+        edited:!!edit,attached:w.attached||bundled.includes(w.id)};
     });
     const pair = builtins.filter(w=>['animator_v21','ofm_nsfw'].includes(w.id));
     if (pair.every(w=>w.attached)) {
@@ -483,7 +495,7 @@ export function createRunpod({api,h,ico,panel,dialog,notice}) {
     form('Подтвердите платный запуск',`<p><b>${h(name)} · ${count} × ${h(gpu.gpu)} · ≈ ${money(total)}/ч</b></p>
       <p>${h(center||'Любой регион')} · временный диск ${disk} ГБ. ${volume?'Сетевой диск '+h(volume.name)+' в /workspace оплачивается отдельно. Под получит доступ к его файлам.':'Без сетевого диска.'}</p>
       <p>${minutes?'Автовыключение через '+minutes+' мин. Оценка '+money(total*minutes/60)+'.':'Без ограничения времени. Выключите под вручную, иначе списания продолжатся.'}</p>
-      <p>${h(flow.name)} · ${h(image.image)} · CUDA ${image.cuda}+. ${plan.template==='ready'?'Сторонний образ с профилем '+h(plan.bundle?'animator_v21 + ofm_nsfw':flow.custom?flow.profile||'ComfyUI':flow.id):'Без профиля OFM. Установите нужные модели и ноды.'}</p>
+      <p>${h(flow.name)} · ${h(image.image)} · CUDA ${image.cuda}+. ${image.setup|| (plan.template==='ready'?'Сторонний образ с профилем '+h(plan.bundle?'animator_v21 + ofm_nsfw':flow.custom?flow.profile||'ComfyUI':flow.id):'Без профиля OFM. Установите нужные модели и ноды.')}</p>
       <p>${files.length?'На под будут переданы файлы · '+h(files.join(', ')):'JSON не прикреплён. После запуска добавьте граф вручную.'}</p>
       <p>${plan.template==='comfy'?'Muse создаст пароль ComfyUI. Скопируйте его из карточки сеанса.':'Порт ComfyUI 8188 будет публичным. Не передавайте ключи и личные данные через открытый редактор.'}</p>`,
     'Создать платный под', async el=>{
@@ -552,23 +564,31 @@ export function createRunpod({api,h,ico,panel,dialog,notice}) {
     const ready=running && p.editor==='ready';
     const failed=p.status==='ERROR';
     const restricted=running && p.editor==='restricted';
+    const h3=p.h3 && p.models;
     const steps=[
       ['Создание пода',p.status!=='REQUESTED'],
       ['Выделение GPU',['STARTING','RUNNING'].includes(p.status)],
       ['Контейнер',running],
       ['Проверка ComfyUI',ready],
-      ['Ссылка',ready&&p.transfer!=='waiting']
+      [h3?'Модели H3':'Ссылка',ready&&p.transfer!=='waiting'&&(!h3||p.models==='done')]
     ];
     const done=steps.filter(step=>step[1]).length;
     const message=failed?'Runpod сообщил об ошибке запуска':p.checkFailed?'Статус недоступен. Повторяем проверку…':
       restricted?'Доступ к ComfyUI ограничен. Проверьте авторизацию.':
       p.containerPending?'GPU выделен. Ожидаем запуска контейнера и распаковки образа…':
+      h3&&p.models==='error'?'Ошибка установки H3':
+      h3&&p.models==='unknown'?'Статус установки H3 недоступен':
+      h3&&done===4?'Готовим граф и модели H3…':
       ['Проверяем тариф и создаём под…','Ожидаем выделения GPU…','Запускаем контейнер…',
         'Ждём ответа ComfyUI на порту 8188…','ComfyUI отвечает. Передаём граф…','ComfyUI готов к работе'][done];
     const transfer=p.transfer==='done'?'Граф добавлен в Workflows · '+h(p.filename):
       p.transfer==='waiting'?'Ожидаем передачи графа в Workflows…':
       p.transfer==='error'?'Не удалось передать JSON. Добавьте граф через «Загрузить модели».':'';
-    const models={waiting:'OFM скачивает модели. Редактор может перезапуститься.',
+    const models=h3?{waiting:`Проверено моделей · ${Number(p.verifiedModels)||0} из 9 (≈46 ГБ). Загрузка идёт с запуска контейнера. Дождитесь готовности H3.`,
+      done:'H3 готов. Откройте граф в Workflows и выберите два фото и видео.',
+      error:'Проверьте права pods:exec и /workspace/muse-h3/install.log.',
+      unknown:'Проверьте журнал /workspace/muse-h3/install.log.'}:
+      {waiting:'OFM скачивает модели. Редактор может перезапуститься.',
       done:'Установка моделей OFM завершена.',error:'Установка OFM завершилась ошибкой. Проверьте /workspace/install.log.',
       unknown:'Не удалось проверить установку OFM. Проверьте /workspace/install.log.'};
     return `<section class="rp-startup rp:grid rp:gap-3" data-stage="${failed?'error':done===5?'ready':restricted?'restricted':'pending'}">
@@ -618,9 +638,10 @@ export function createRunpod({api,h,ico,panel,dialog,notice}) {
     target.innerHTML = rows.map((p,i)=>{
       const w = flows.find(f=>f.id===p.workflow);
       const url = editorUrl(p);
-      const graphLink = data.connection && p.preload?.length && p.transfer==='done';
-      const ready=p.status==='RUNNING'&&p.editor==='ready'&&p.transfer!=='waiting';
-      const manual=p.status==='RUNNING'&&!ready&&(p.editor==='restricted'||p.checkFailed||Date.now()-Date.parse(p.startedAt)>90000);
+      const graphLink = data.connection && (url.endsWith('?muse_h3=1') || p.preload?.length && p.transfer==='done');
+      const installing=p.h3 && p.models==='waiting';
+      const ready=p.status==='RUNNING'&&p.editor==='ready'&&p.transfer!=='waiting'&&!installing;
+      const manual=p.status==='RUNNING'&&!ready&&!installing&&(p.editor==='restricted'||p.checkFailed||Date.now()-Date.parse(p.startedAt)>90000);
       const fields = [['ID',p.id],['Профиль',w?.name || 'Другой'],['Облако',p.cloud],['Дата-центр',p.region],
         ['Запуск',date(p.startedAt)],['Автовыключение',p.stopAt?date(p.stopAt):'Нет'],
         ['Диск',p.disk? p.disk+' ГБ':'—'],['Сетевой диск',p.volume],['CUDA',p.cuda],['Образ',p.image]];
