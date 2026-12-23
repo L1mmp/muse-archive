@@ -6,6 +6,7 @@ import re
 import shutil
 import struct
 from dataclasses import dataclass
+from datetime import date
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -223,6 +224,29 @@ class Vault:
             model.update(trashedAt=timestamp(), trashedCount=count)
         write(spec(base), model)
         return {"id": ident, "name": name, "trashedAt": model.get("trashedAt")}
+
+    def save_apple_id(self, ident, data, store):
+        self.record(ident)
+        limits = {"email": 254, "phone": 40, "name": 160, "birthDate": 10,
+                  "region": 80, "twoFactor": 3, "notes": 4000, "vpn": 8192}
+        require(data.keys() == limits.keys())
+        account = {key: text(data[key], limit) for key, limit in limits.items()}
+        require(account["twoFactor"] in ("", "on", "off"))
+        if account["birthDate"]:
+            try:
+                birthday = date.fromisoformat(account["birthDate"])
+            except ValueError:
+                raise Problem(400, "Проверьте дату рождения.") from None
+            require(birthday.isoformat() == account["birthDate"] and birthday <= date.today(),
+                    "Проверьте дату рождения.")
+        require(not account["vpn"] or re.fullmatch(r"vless://[^\s]+", account["vpn"], re.I),
+                "Вставьте одну ссылку vless:// без пробелов.")
+        key = "apple-id:" + ident
+        if any(account.values()):
+            store.save(key, **account)
+        else:
+            store.remove(key)
+        return {"ok": True}
 
     def model(self, data, ident=None):
         name = text(data.get("name"), 160)

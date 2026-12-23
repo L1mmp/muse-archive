@@ -674,7 +674,7 @@ function overview(){
       <span class="eyebrow">Профиль модели</span>
       <h1>${h(model.name)}</h1>${model.body?`<p>${h(specSummary(model.body))}</p>`:''}
       ${socialLinks(model,true)}
-      <div class="profile-actions">${addButton()}<a class="secondary" href="#generations">${ico("layers",16)}Генерации</a><a class="text-action" href="#spec">Мастер-спека ${ico('arrow',15)}</a></div>
+      <div class="profile-actions">${addButton()}<a class="secondary" href="#generations">${ico("layers",16)}Генерации</a><button class="text-action" id="apple-id" aria-haspopup="dialog">${ico("person",16)} Apple ID</button><a class="text-action" href="#spec">Мастер-спека ${ico('arrow',15)}</a></div>
       <div class="metrics">${stats.map(([url,label,value])=>`<a href="#${url}"><span>${label}</span><strong>${value}</strong></a>`).join('')}</div>
     </div>
     ${photo?`<a class="preview" href="#item/${photo.id}" aria-label="Открыть мастер-фото"><img src="${imageUrl(photo)}" alt="${h(photo.title)}"><span>${ico('arrow',17)}</span></a>`:`<div class="print" aria-hidden="true">${lineArt()}</div>`}
@@ -1032,6 +1032,7 @@ function render(live=false){
    if(previousScroll) $('#viewport').scrollTo(...previousScroll);
  }
  syncVideoPreviews();
+ if($('#apple-id')) $('#apple-id').onclick=editAppleId;
  if($('#edit-socials'))$('#edit-socials').onclick=()=>{editModel();$('.social-editor button:not([hidden]),.social-editor input')?.focus();};
  if($('#edit'))$('#edit').onclick=()=>r==='spec'?editModel():editItem(i);
  if(i?.kind==='set' && $('.thumbnails')) $('.thumbnails').onclick=e=>{
@@ -1478,6 +1479,65 @@ function submit(handler,afterSave){
  };
 }
 const footer='<div id="error" role="alert"></div><div class="formfoot"><button class="primary" type="submit">Сохранить</button></div></form>';
+async function editAppleId(){
+ let account;
+ try { account=await api('/api/model/apple-id'); }
+ catch(err){ if(err.status!==401) notice(err.message); return; }
+ if(dialog.open || !$('#apple-id')) return;
+ panel('Apple ID',`<form id="form" autocomplete="off">
+   <div class="rp:flex rp:items-center rp:gap-3 rp:rounded-2xl rp:bg-[var(--bg)] rp:p-4">
+     <span class="rp:grid rp:size-11 rp:shrink-0 rp:place-items-center rp:rounded-full rp:bg-[var(--text)] rp:text-[var(--bg)]">${ico('person',22)}</span>
+     <div class="rp:min-w-0"><small class="rp:text-[var(--muted)]">Аккаунт модели</small>
+       <strong class="rp:block rp:truncate">${h(model.name)}</strong></div>
+   </div>
+   <label for="apple-email">Почта</label>
+   <div class="rp:flex rp:gap-2">
+     <input class="rp:min-w-0" type="email" id="apple-email" name="email" maxlength="254" placeholder="name@example.com" value="${h(account.email || '')}" spellcheck="false" autocapitalize="none">
+     <button type="button" id="apple-copy" class="iconbtn rp:shrink-0 rp:self-center rp:disabled:opacity-40" aria-label="Скопировать почту" title="Скопировать почту">${ico('copy',18)}</button>
+   </div>
+   <label>Телефон<input type="tel" name="phone" maxlength="40" placeholder="+1 555 010 1234" value="${h(account.phone || '')}"></label>
+   <div class="rp:grid rp:grid-cols-[repeat(auto-fit,minmax(min(100%,175px),1fr))] rp:gap-x-3">
+     <label class="rp:min-w-0">Имя<input name="name" maxlength="160" value="${h(account.name || '')}"></label>
+     <label class="rp:min-w-0">Дата рождения<input class="rp:min-w-0" type="date" name="birthDate" value="${h(account.birthDate || '')}"></label>
+   </div>
+   <div class="rp:grid rp:grid-cols-[repeat(auto-fit,minmax(min(100%,175px),1fr))] rp:gap-x-3">
+     <label>Страна или регион<input name="region" maxlength="80" placeholder="Не указано" value="${h(account.region || '')}"></label>
+     <label>Двухфакторная защита<select name="twoFactor">
+       <option value="">Не указано</option><option value="on">Включена</option><option value="off">Выключена</option>
+     </select></label>
+   </div>
+   <label for="apple-notes">Дополнительная информация</label><textarea id="apple-notes" name="notes" rows="3" maxlength="4000" placeholder="Устройства, подписки и другие заметки">${h(account.notes || '')}</textarea>
+   <div class="rp:my-3 rp:rounded-xl rp:bg-[var(--bg)] rp:p-3">
+     <label for="apple-vpn">VPN сетап · VLESS</label>
+     <div class="rp:flex rp:gap-2">
+       <input class="rp:min-w-0" id="apple-vpn" name="vpn" type="password" autocomplete="new-password" maxlength="8192" placeholder="vless://…" spellcheck="false">
+       <button type="button" class="secondary rp:shrink-0 rp:disabled:opacity-40" id="vpn-copy">${ico('copy',15)} Копировать</button>
+     </div>
+     <small id="vpn-status" role="status" class="rp:text-[var(--mint)]"></small>
+   </div>
+   <div class="rp:text-xs rp:leading-relaxed rp:text-[var(--muted)]">Данные видны участникам архива. Не вводите пароли и коды подтверждения.</div>
+   ${footer}`);
+ $('#form select').value=account.twoFactor || '';
+ const vpn=$('#apple-vpn'), vpnCopy=$('#vpn-copy'), status=$('#vpn-status');
+ vpn.value=account.vpn || '';
+ vpn.oninput=()=>{
+   status.textContent='';
+   vpn.setCustomValidity(!vpn.value.trim() || /^vless:\/\/\S+$/i.test(vpn.value.trim()) ? '' : 'Вставьте ссылку vless:// без пробелов.');
+   vpnCopy.disabled=!vpn.value.trim() || !vpn.validity.valid;
+ };
+ vpn.oninput();
+ vpnCopy.onclick=async()=>{
+   try { await navigator.clipboard.writeText(vpn.value.trim()); status.textContent='Профиль скопирован'; }
+   catch { status.textContent='Браузер заблокировал копирование'; }
+ };
+ const form=$('#form');
+ dialog.addEventListener('close',()=>form.remove(),{once:true});
+ const email=$('#apple-email'), button=$('#apple-copy');
+ email.oninput=()=>{button.disabled=!email.value.trim();};
+ email.oninput();
+ button.onclick=()=>copy(email.value.trim());
+ submit(data=>api('/api/model/apple-id',Object.fromEntries(data)));
+}
 function editModel(){
  panel('Мастер-спека',`<form id="form"><label>Имя модели<input name="name" required maxlength="160" value="${h(model.name)}"></label><label>Описание и правила образа<textarea name="body" rows="8">${h(model.body)}</textarea></label>${footer}`);
  const payload=socialFields(model.socials);

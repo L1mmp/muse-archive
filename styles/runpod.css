@@ -1,6 +1,7 @@
 @import "tailwindcss/theme.css" layer(theme) prefix(rp);
 @import "tailwindcss/utilities.css" prefix(rp) source(none);
 @source "../public/runpod.js";
+@source "../public/app.js";
 @source "../public/pod-plan.js";
 @source "../public/workflows.js";
 

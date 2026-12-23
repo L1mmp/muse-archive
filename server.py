@@ -26,6 +26,7 @@ import generations
 import board
 import feed
 import metadata
+from secret_store import SecretStore
 from runpod import Runpod
 from common import MIB, ROOT, Problem, require, timestamp, uid
 from updates import Updates
@@ -76,6 +77,7 @@ LIMITS = {
     "/api/feed/review": 1024,
     "/api/feed/completion": 1024,
     "/api/feed/use": 1024,
+    "/api/model/apple-id": 64 * 1024,
     "/api/model": 512 * 1024,
     "/api/models": 512 * 1024,
     "/api/models/trash": 4096,
@@ -352,6 +354,7 @@ class Muse:
         self.photos = feed.PhotoFeed(self.db, self.vault.path)
         self.feed = feed.Feed(self.db, self.vault.path)
         self.auth = accounts.Auth(self.db, bool(origin))
+        self.model_accounts = SecretStore(self.db)
         self.runpod = Runpod(self.db)
         self.admin_dir = path.with_name(path.name + ".admin")
         self.events = Events()
@@ -407,7 +410,7 @@ class Muse:
             req["run"] = generations.authorize(self.db, req)
             model = req["run"]["model"]
         login = self.auth.session(req) if private and not delivery else None
-        if public_auth or route in ("/api/generations", "/api/tokens", "/api/update", "/api/admin/runpod"):
+        if public_auth or route in ("/api/model/apple-id", "/api/generations", "/api/tokens", "/api/update", "/api/admin/runpod"):
             require("Authorization" not in req.headers, "Доступно только через сайт.", 403)
 
         def check():
@@ -519,6 +522,12 @@ class Muse:
         if route == "/api/guideline":
             self.vault.record(model)
             return web.json_response(board.guideline(self.db, model))
+        if route == "/api/model/apple-id":
+            self.vault.record(model)
+            key = "apple-id:" + model
+            account = self.model_accounts.load(key)
+            require(key not in self.model_accounts.unreadable, "Не удалось прочитать данные Apple ID.", 503)
+            return web.json_response(account or {}, headers={"Cache-Control": "no-store"})
         if route == "/api/vault":
             base, profile = self.vault.record(model)
             return web.json_response(
@@ -663,6 +672,8 @@ class Muse:
         elif route in ("/api/models/trash", "/api/models/restore"):
             require(self.updates.writes == 1, "Идёт сохранение. Попробуйте позже.", 409)
             result = self.vault.trash(data, route.endswith("/restore"))
+        elif route == "/api/model/apple-id":
+            result = self.vault.save_apple_id(model, data, self.model_accounts)
         elif route in ("/api/model", "/api/models"):
             created = route == "/api/models"
             result = self.vault.model(data, None if created else model)
