@@ -1,0 +1,130 @@
+body:has(#model-table) { background:light-dark(#f3f4fb,#13131b) }
+#model-table {
+  --blue:light-dark(#342bdd,#a9a7ff);
+  --paper:light-dark(#fff,#21212e);
+  --soft:light-dark(#f3f4fc,#2a2a3a);
+  --quiet:light-dark(#686d8b,#afb0cb);
+  --edge:light-dark(#e8e9f4,#353547);
+  --tint:light-dark(#eeefff,#333257);
+  --ink:light-dark(#202135,#f0f0fb);
+  color:var(--ink); font-size:14px; padding-bottom:70px;
+}
+#model-table :is(button,input) { outline-color:var(--blue) }
+#model-table button {
+  display:inline-flex; align-items:center; justify-content:center; gap:6px; border:0;
+  background:transparent; color:inherit; border-radius:8px; padding:7px; font-size:13px;
+  font-weight:550; white-space:nowrap; min-height:32px;
+}
+#model-table button:hover { color:var(--blue); background:var(--tint) }
+.mt-heading,.mt-tabs,.mt-tools,.mt-tools label,.mt-field,.mt-vpn,.mt-foot,.mt-foot a,.mt-bulk,
+#model-table th>div,#model-table td:first-child div { display:flex; align-items:center; gap:8px }
+.mt-heading { justify-content:space-between; margin-bottom:26px }
+.mt-heading h1 { font-size:clamp(26px,3vw,34px); font-weight:700 }
+.mt-heading a { border-radius:22px; background:var(--paper); border-color:var(--edge); color:var(--quiet) }
+.mt-tabs { align-items:flex-end; overflow:auto; gap:2px; scrollbar-width:none; isolation:isolate; padding-right:15px }
+#model-table .mt-tabs button {
+  border-radius:15px 15px 0 0; background:light-dark(#f9f9ff,#1b1b26); color:var(--quiet);
+  border:1px solid var(--edge); border-bottom:none; padding:0 20px; gap:9px; height:44px;
+  position:relative; margin-right:5px;
+}
+#model-table .mt-tabs button::after {
+  content:""; position:absolute; inset:0 -8px 0 auto; width:19px;
+  transform:skewX(21deg); background:inherit; border-radius:0 9px 0 0; z-index:-1;
+}
+#model-table .mt-tabs [aria-pressed=true] { color:var(--blue); background:var(--paper); border-color:transparent; height:48px; z-index:1 }
+.mt-tabs b { font-size:11px; padding:2px 6px; background:var(--edge); border-radius:30px }
+.mt-tabs [aria-pressed=true] b { background:#342bdd; color:white }
+.mt-card { background:var(--paper); border-radius:0 16px 16px 16px; box-shadow:0 10px 38px #26236b08; overflow:hidden }
+.mt-tools { padding:18px 20px; gap:12px }
+.mt-tools label { margin:0 auto 0 0; padding:0 13px; width:min(340px,42%); border:1px solid var(--edge); border-radius:24px; color:var(--quiet) }
+.mt-tools label:focus-within { border-color:var(--blue) }
+#model-table .mt-tools input { background:none; border:none; font-size:13px; padding:9px 0; min-width:0; color:var(--ink); outline:none }
+#model-table .mt-tools button { border-radius:30px; padding:10px 16px; background:var(--soft); color:var(--blue) }
+#model-table .mt-tools [data-action=create] { background:#342bdd; color:white }
+#model-table .mt-tools button:hover { filter:brightness(.93) }
+.mt-scroll { overflow:auto; max-height:65dvh; margin:0 5px }
+.mt-scroll table { width:100%; border-collapse:separate; border-spacing:0; font-size:14px; text-align:left }
+.mt-scroll :is(td,th) { white-space:nowrap; padding:10px 12px; height:62px }
+.mt-scroll th { color:var(--quiet); font-size:12px; padding-block:4px; height:42px; position:sticky; top:0; z-index:1; background:var(--soft) }
+.mt-scroll :is(th,td):first-child { border-radius:8px 0 0 8px; width:68px; padding:0 8px; text-align:right }
+.mt-scroll :is(th,td):last-child { border-radius:0 8px 8px 0; width:46px; padding:4px 8px; color:var(--quiet) }
+.mt-scroll tbody tr:nth-child(even) { background:color-mix(in srgb,var(--soft) 48%,transparent) }
+.mt-scroll tbody tr:is(:hover,.mt-picked,:focus-within) { background:var(--tint) }
+.mt-picked td:first-child { box-shadow:inset 3px 0 var(--blue) }
+#model-table input[type=checkbox] { width:16px; height:16px; margin:0 6px; accent-color:#342bdd; cursor:pointer; vertical-align:middle }
+#model-table th>div,#model-table td:first-child div { gap:1px }
+#model-table .mt-grip { color:var(--quiet); font-size:18px; padding:3px 6px; cursor:grab; touch-action:none; user-select:none }
+#model-table .mt-source { opacity:.45 }
+.mt-scroll tr.mt-before td { box-shadow:inset 0 3px var(--blue) }
+.mt-scroll tr.mt-after td { box-shadow:inset 0 -3px var(--blue) }
+.mt-scroll th.mt-before { box-shadow:inset 3px 0 var(--blue) }
+.mt-scroll th.mt-after { box-shadow:inset -3px 0 var(--blue) }
+.mt-password { display:flex; align-items:center; color:var(--quiet); gap:2px }
+.mt-password span { margin-right:4px; letter-spacing:1px }
+.mt-value { flex:1; min-width:0; width:0 }
+.mt-value small { display:block; color:var(--quiet); overflow:hidden; text-overflow:ellipsis; margin:-1px 0 1px 9px; font-size:12px }
+#model-table .mt-value:has(small) input { padding-block:3px }
+.mt-field { min-width:170px; gap:5px }
+[data-key=gmail] .mt-field { min-width:221px }
+.mt-avatar { display:grid; place-items:center; height:34px; width:34px; flex:none; border-radius:50%; overflow:hidden; background:light-dark(#e0e1fc,#464575); color:var(--blue); font-weight:650 }
+.mt-avatar img { width:100%; height:100%; object-fit:cover }
+#model-table .mt-field input { border:1px solid transparent; padding:8px; background:none; text-overflow:ellipsis; min-width:0; outline-offset:0; font-size:13px }
+#model-table [data-key=name] input { font-weight:650; font-size:14px }
+#model-table .mt-field input:hover { border-color:var(--edge) }
+#model-table .mt-field input:focus { background:var(--paper); outline:2px solid var(--blue) }
+#model-table .mt-field input::placeholder { color:var(--quiet) }
+#model-table [data-action=rename] svg { opacity:.4 }
+#model-table .mt-vpn { gap:4px; color:var(--quiet) }
+#model-table .mt-vpn .mt-pill { background:light-dark(#e1f8ec,#193d30); color:light-dark(#146339,#86e7b4); font-size:12px; padding:4px 10px; min-height:26px; border-radius:30px; margin-right:6px }
+.mt-pill span { max-width:142px; overflow:hidden; text-overflow:ellipsis }
+.mt-pill i { width:6px; height:6px; background:currentColor; border-radius:50% }
+#model-table :is(.mt-add,[data-action=qr],[data-action=profile]) { color:var(--blue); font-size:12px }
+#model-table [data-action=qr] { border:1px solid var(--edge); background:var(--paper) }
+.mt-empty { padding:36px 10px; text-align:center; color:var(--quiet) }
+.mt-foot { padding:15px 22px; gap:22px; font-size:12px; color:var(--quiet); border-top:1px solid var(--edge) }
+.mt-foot a { margin-left:auto }
+.mt-foot a:hover { color:var(--blue) }
+.mt-bulk:not([hidden]) { position:fixed; z-index:5; bottom:22px; left:50%; transform:translateX(-50%); border-radius:32px;
+  color:#fff; background:#212131; padding:12px; box-shadow:0 10px 32px #16172d30; width:max-content; max-width:96vw; flex-wrap:wrap; justify-content:center }
+.mt-bulk[hidden] { display:none }
+.mt-bulk strong { margin-right:14px; font-size:13px }
+#model-table .mt-bulk button { background:#3a3b50; border-radius:24px; padding:9px 14px; color:#fff }
+#model-table .mt-bulk button:hover { background:#525374 }
+.mt-qr { display:grid; gap:16px; justify-items:center; margin-top:20px; overflow-wrap:anywhere }
+.mt-qr > svg { width:min(100%,360px); height:auto; background:white; shape-rendering:crispEdges }
+.mt-qr button svg { max-width:18px }
+@media(max-width:720px){
+  .catalog-tools,.mt-tools { flex-wrap:wrap }
+  .catalog-tools .catalog-search,.mt-tools label { min-width:100%; max-width:none }
+  .mt-tools { padding:14px; gap:9px }
+  .mt-tools button { flex:auto }
+  .mt-foot { padding:14px; gap:8px }
+  .mt-foot span:nth-child(2) { display:none }
+  .mt-heading { margin-bottom:16px }
+  #model-table .mt-tabs button { padding:0 12px; gap:5px; font-size:12px }
+  .mt-scroll :is(td,th) { padding-inline:6px }
+  #model-table .mt-bulk button { padding:8px }
+  .mt-bulk strong { margin-right:0 }
+  .mt-bulk:not([hidden]) { bottom:10px; padding:8px; gap:5px }
+  #model-table .mt-field input:focus { font-size:16px }
+  .mt-scroll :is(th,td):first-child { padding:0 2px; width:45px }
+  #model-table input[type=checkbox] { margin-inline:3px }
+  #model-table .mt-grip { padding:3px; min-width:22px }
+  .mt-scroll [data-key=name] .mt-field { min-width:0; width:clamp(94px,30vw,160px) }
+  .mt-scroll [data-key=name] input { padding-inline:4px; font-size:13px }
+  .mt-avatar { display:none }
+  #model-table .mt-vpn { display:grid; grid-template-columns:52px 38px 33px; gap:0 2px }
+  #model-table .mt-vpn .mt-pill { grid-column:1 / -1; margin:0 0 3px; font-size:11px; justify-self:start }
+  .mt-pill span { max-width:100px }
+  #model-table [data-action=profile] { font-size:0; gap:0 }
+  #model-table [data-action=qr] { border:none; background:none }
+  #model-table .mt-tabs button { font-size:11px; padding:0 7px; gap:4px }
+  .mt-tabs button svg { display:none }
+  .mt-tabs { padding-right:6px; gap:0 }
+  .mt-tabs b { font-size:10px; padding:1px 5px }
+  .mt-scroll .mt-add { padding:0 }
+  .mt-card { border-radius:0 0 14px 14px }
+  .mt-scroll th>div button { max-width:150px; overflow:hidden }
+  #model-table .mt-scroll th [data-action=rename] { padding-inline:4px; font-size:12px }
+  .mt-scroll th [data-action=rename] svg { width:11px }
+}

@@ -22,6 +22,7 @@ from yarl import URL
 import accounts
 import admin
 import archive
+import model_table
 import generations
 import board
 import feed
@@ -35,6 +36,9 @@ PUBLIC = {
     "index.html",
     "style.css",
     "app.js",
+    "model-table.js",
+    "model-table.css",
+    "qrcode.js",
     "generations.js",
     "task-drag.js",
     "admin.js",
@@ -77,6 +81,7 @@ LIMITS = {
     "/api/feed/review": 1024,
     "/api/feed/completion": 1024,
     "/api/feed/use": 1024,
+    "/api/models/table": 128 * 1024,
     "/api/model/apple-id": 64 * 1024,
     "/api/model": 512 * 1024,
     "/api/models": 512 * 1024,
@@ -410,7 +415,7 @@ class Muse:
             req["run"] = generations.authorize(self.db, req)
             model = req["run"]["model"]
         login = self.auth.session(req) if private and not delivery else None
-        if public_auth or route in ("/api/model/apple-id", "/api/generations", "/api/tokens", "/api/update", "/api/admin/runpod"):
+        if public_auth or route in ("/api/models/table", "/api/model/apple-id", "/api/generations", "/api/tokens", "/api/update", "/api/admin/runpod"):
             require("Authorization" not in req.headers, "Доступно только через сайт.", 403)
 
         def check():
@@ -465,7 +470,7 @@ class Muse:
                 self.auth.logout(req, response)
             return response
         require(route in LIMITS or telegram or video or meta or item, "Материал не найден.", 404)
-        if route in ("/api/generations", "/api/admin", "/api/admin/logs", "/api/admin/runpod", "/api/tokens"):
+        if route in ("/api/models/table", "/api/generations", "/api/admin", "/api/admin/logs", "/api/admin/runpod", "/api/tokens"):
             require(req.headers.get("Origin") == origin, "Запрос отклонён.", 403)
         if self.updates.busy(self.updates.state()):
             raise Problem(
@@ -507,6 +512,10 @@ class Muse:
             return web.Response(
                 body=raw, content_type=mime, headers={"Cross-Origin-Resource-Policy": "same-origin"}
             )
+        if route == "/api/models/table":
+            if "model" in req.query:
+                return web.json_response(model_table.profile(self.vault, self.model_accounts, model))
+            return web.json_response(model_table.directory(self.vault, self.model_accounts))
         if route in ("/api/models", "/api/models/trash"):
             return web.json_response(self.vault.catalog(route.endswith("/trash")))
         if route == "/api/tasks":
@@ -669,6 +678,15 @@ class Muse:
         elif route == "/api/guideline":
             self.vault.record(model)
             result = board.save_guideline(self.db, model, data)
+        elif route == "/api/models/table":
+            if data.get("action") == "copy-password":
+                ident = data.get("id")
+                require(isinstance(ident, str))
+                secret = model_table.password(self.vault, self.model_accounts, ident)
+                require(secret.get("password"), "Пароль не задан.", 404)
+                return web.json_response({"password": secret["password"]}, headers={"Cache-Control": "no-store"})
+            model_table.change(self.vault, self.model_accounts, data)
+            result = {"ok": True}
         elif route in ("/api/models/trash", "/api/models/restore"):
             require(self.updates.writes == 1, "Идёт сохранение. Попробуйте позже.", 409)
             result = self.vault.trash(data, route.endswith("/restore"))

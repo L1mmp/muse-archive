@@ -360,6 +360,8 @@ main:has(.signin) { min-height: 100dvh; display: grid; place-items: center; padd
   #tabs > a:not([href="#feed"],[href="#photos"]) { display: none }
   #sections { position: static }
   #sections .menu-panel { right: var(--gutter) }
+  #sections .menu-group strong { padding-block: 4px 2px }
+  #sections .menu-group + .menu-group { margin-top: 3px; padding-top: 3px }
   .menu-panel a,.menu-panel button { min-height: 44px }
   .mobile-links { display: grid; grid-template-columns: repeat(2,1fr); border-bottom: 1px solid var(--line); margin-bottom: 6px; padding-bottom: 6px }
   .profile { grid-template-columns: minmax(0,1fr) }

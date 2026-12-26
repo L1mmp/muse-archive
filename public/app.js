@@ -1,3 +1,4 @@
+import { mountModelTable } from './model-table.js';
 import { mountGuideline } from './guideline.js';
 import { createAdmin } from './admin.js';
 import { mountGenerations } from './generations.js';
@@ -45,6 +46,9 @@ function specPreview() {
 }
 const h = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const paths = {
+  mail:'M3 5h18v14H3z M3 5l9 8 9-8',
+  table:'M3 4h18v16H3z M3 9h18 M3 14h18 M10 9v11',
+  qr:'M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h3v3h-3z M21 14v4 M14 21h2 M19 21h2',
   checklist:'m3 6 2 2 4-5m3 3h9M3 16l2 2 4-5m3 3h9',
   tasks:'M4 4h16v16H4z M8 12l3 3 6-7',
   trash:'M3 6h18M9 6V3h6v3m-10 0 1 15h12l1-15m-9 4v7m4-7v7',
@@ -131,7 +135,7 @@ function load(live=false){
       }
       const active=await api('/api/models');
       if(generation!==authGeneration) return;
-      const destination=inAdmin() || inFeed() || ['models','trash','tasks'].includes(route())?route():'overview';
+      const destination=inAdmin() || inFeed() || ['models','models/table','trash','tasks'].includes(route())?route():'overview';
       if(active.length) {
         location.replace(modelUrl('/#'+destination,active[0].id));
         return;
@@ -158,6 +162,7 @@ function load(live=false){
     else if(route()==='tasks') await refreshTasks();
     else if(route()==='guideline') await $('#guideline')?.refresh();
     else if(favoritesChanged) refreshFavorites();
+    else if(route()==='models/table') await $('#model-table')?.refresh();
     else if(route()==='models' || route()==='trash') catalogue();
     if(live && inAdmin()) await admin?.refresh();
     if(changed) $('#query')?.dispatchEvent(new Event('input'));
@@ -267,7 +272,7 @@ const shortcuts = [['overview','Обзор','grid'], ['tasks','Задачи','ta
 const sectionGroups = [
   ['', shortcuts],
   ['База знаний', [['knowledge/videos','Видеоисходники','reels']]],
-  ['Архив', [['library','Материалы','folder'], ['favorites','Избранное','heart'], ['map','Карта связей','map']]],
+  ['Архив', [['models/table','Таблица моделей','table'], ['library','Материалы','folder'], ['favorites','Избранное','heart'], ['map','Карта связей','map']]],
   ['Работа с моделью', [['generations','Генерации','layers'], ['spec','Мастер-спека','spec'], ['guide','Чеклист генерации','checklist'], ['guideline','Гайдлайн','lore']]]
 ];
 $('#sections').insertAdjacentHTML('beforebegin',shortcuts.map(([id,text])=>`<a href="#${id}">${text}</a>`).join(''));
@@ -307,14 +312,14 @@ function navigation() {
   $('#mode-switch').setAttribute('aria-label',activeAdmin?'Вернуться в Muse Archive':'Muse Admin');
   $('#find').hidden=emptyArchive;
   for(const link of document.querySelectorAll('#tabs a')) {
-    link.hidden=emptyArchive && !['#feed','#photos','#tasks','#knowledge/videos'].includes(link.hash);
+    link.hidden=emptyArchive && !['#feed','#photos','#tasks','#knowledge/videos','#models/table'].includes(link.hash);
   }
   for(const group of document.querySelectorAll('#sections .menu-group')) {
     group.hidden=!group.querySelector('a:not([hidden])');
   }
   $('.brand').href=activeAdmin?'#admin':emptyArchive?'#models':'#overview';
   const section = route().split('/')[0];
-  const active = section === 'knowledge' ? route() : ['folder','item'].includes(section) ? 'library' : section;
+  const active = section === 'knowledge' || section === 'models' ? route() : ['folder','item'].includes(section) ? 'library' : section;
   for(const link of document.querySelectorAll('#tabs a, #project')) {
     if(link.hash==='#'+active) link.setAttribute('aria-current','page');
     else link.removeAttribute('aria-current');
@@ -540,10 +545,11 @@ function socialFields(values={}) {
   };
 }
 
-function createModel() {
+function createModel(stay=false) {
   panel('Новая модель', `<form id="form"><label>Имя модели<input name="name" required maxlength="160" autocomplete="off"></label><label>Описание <small>необязательно</small><textarea name="body" rows="3" maxlength="100000"></textarea></label><div id="error" role="alert"></div><div class="formfoot"><button class="primary" type="submit">Создать модель</button></div></form>`);
   const payload=socialFields();
   submit(d=>api('/api/models',payload(d)), created=>{
+    if(stay) return refreshLive();
     location.assign(modelUrl('/#overview',created.id));
   });
 }
@@ -591,7 +597,7 @@ async function catalogue() {
   if(!container) return;
   const request = ++catalogueRequest;
   const trash=route()==='trash';
-  if(!trash) $('#new-model').onclick = createModel;
+  if(!trash) $('#new-model').onclick = ()=>createModel();
   try {
     const models = await api(trash?'/api/models/trash':'/api/models',undefined,{useModel:false});
     if (!container.isConnected || request!==catalogueRequest) return;
@@ -932,7 +938,7 @@ function detail(i){
 }
 function render(live=false){
  resize?.disconnect();
- if(emptyArchive && !inAdmin() && !inFeed() && !['models','trash','tasks'].includes(route())) history.replaceState(null,'','/#models');
+ if(emptyArchive && !inAdmin() && !inFeed() && !['models','models/table','trash','tasks'].includes(route())) history.replaceState(null,'','/#models');
  navigation();
  if(inFeed()){
    document.title=route().startsWith('photos')?'Фотолента · Muse Archive':route()==='knowledge/videos'?'Видеоисходники · База знаний':'Видеолента · Muse Archive';
@@ -963,7 +969,15 @@ function render(live=false){
  const previousView=live && r==='map' && $('#viewport');
  const previousScroll=previousView && [previousView.scrollLeft,previousView.scrollTop];
  let html='', title='';
- if(r==='models'){title='Модели';html=pageHead(title,`<button id="new-model" class="primary">${ico('plus',15)}Новая модель</button>`)+`<div class="catalog-tools"><label class="catalog-search">${ico('search',16)}<input type="search" id="model-search" aria-label="Поиск моделей" placeholder="Найти модель по имени"></label><a class="secondary" href="#trash">${ico('trash',16)}Корзина</a></div><div class="model-list" id="model-list" data-view="models" aria-live="polite"></div>`;}
+ if(r==='models/table'){
+   document.title='Таблица моделей · Muse Archive';
+   if(live && $('#model-table')) return $('#model-table').refresh();
+   $('#main').innerHTML='<section id="model-table"></section>';
+   mountModelTable($('#model-table'), {api,h,ico,panel,submit,footer,dialog,notice,copy,modelUrl,imageUrl,
+     create:()=>createModel(true),confirmTrash});
+   return;
+ }
+ if(r==='models'){title='Модели';html=pageHead(title,`<button id="new-model" class="primary">${ico('plus',15)}Новая модель</button>`)+`<div class="catalog-tools"><label class="catalog-search">${ico('search',16)}<input type="search" id="model-search" aria-label="Поиск моделей" placeholder="Найти модель по имени"></label><a class="secondary" href="#models/table">${ico('table',16)}Таблица</a><a class="secondary" href="#trash">${ico('trash',16)}Корзина</a></div><div class="model-list" id="model-list" data-view="models" aria-live="polite"></div>`;}
  else if(r==='trash'){
    title='Корзина';
    html=`<a class="back" href="#models">‹ &nbsp; Все модели</a>`+pageHead(title)+'<p class="trash-note">Модели хранятся здесь бессрочно. Восстановленная модель снова появится у обоих пользователей со всеми материалами.</p><div id="model-list" data-view="trash" aria-live="polite"></div>';

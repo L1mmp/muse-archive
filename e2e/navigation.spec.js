@@ -85,7 +85,8 @@ test.describe('phone', () => {
     await nav.getByRole('link', { name: 'Видеолента' }).tap();
     await expect(page).toHaveURL('/#feed');
     await sections.tap();
-    await expect(nav.getByRole('link')).toHaveCount(12);
+    await expect(nav.getByRole('link')).toHaveCount(13);
+    await expect(nav.getByRole('link', {name:'Таблица моделей'})).toBeInViewport({ratio:1});
     await expect(nav.getByRole('link', { name: 'Гайдлайн' })).toBeInViewport({ ratio: 1 });
     await nav.getByRole('link', { name: 'Материалы' }).tap();
     await page.getByLabel('Перейти в папку').selectOption('folder/prompt');
