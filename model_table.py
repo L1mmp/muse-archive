@@ -55,9 +55,9 @@ def change(vault, store, data):
     require(isinstance(field, str))
     if action == "cell":
         ident = data.get("id")
-        require(isinstance(ident, str) and field in cols, CONFLICT, 409)
+        require(isinstance(ident, str) and (field in cols or field == "accountName"), CONFLICT, 409)
         base, model = vault.record(ident)
-        value = text(data.get("value"), {"vpn": 8192, "name": 160, "gmail": 254}.get(field, 2000))
+        value = text(data.get("value"), {"vpn": 8192, "name": 160, "accountName": 160, "gmail": 254}.get(field, 2000))
         previous = data.get("previous")
         if field == "password":
             value = data["value"]
@@ -73,12 +73,14 @@ def change(vault, store, data):
             require(previous == model["name"], CONFLICT, 409)
             write(spec(base), {**model, "name": value})
             return
-        if field == "vpn":
+        if field in ("vpn", "accountName"):
             key = "apple-id:" + ident
             account = load(store, key)
-            require(previous == account.get("vpn", ""), CONFLICT, 409)
-            require(not value or re.fullmatch(r"vless://\S+", value, re.I), "Вставьте одну ссылку VLESS.")
-            account["vpn"] = value
+            attr = "name" if field == "accountName" else "vpn"
+            require(previous == account.get(attr, ""), CONFLICT, 409)
+            if attr == "vpn":
+                require(not value or re.fullmatch(r"vless://\S+", value, re.I), "Вставьте одну ссылку VLESS.")
+            account[attr] = value
             if any(account.values()):
                 store.save(key, **account)
             else:

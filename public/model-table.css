@@ -62,14 +62,14 @@ body:has(#model-table) { background:light-dark(#f3f4fb,#13131b) }
 .mt-password { display:flex; align-items:center; color:var(--quiet); gap:2px }
 .mt-password span { margin-right:4px; letter-spacing:1px }
 .mt-value { flex:1; min-width:0; width:0 }
-.mt-value small { display:block; color:var(--quiet); overflow:hidden; text-overflow:ellipsis; margin:-1px 0 1px 9px; font-size:12px }
-#model-table .mt-value:has(small) input { padding-block:3px }
 .mt-field { min-width:170px; gap:5px }
 [data-key=gmail] .mt-field { min-width:221px }
 .mt-avatar { display:grid; place-items:center; height:34px; width:34px; flex:none; border-radius:50%; overflow:hidden; background:light-dark(#e0e1fc,#464575); color:var(--blue); font-weight:650 }
 .mt-avatar img { width:100%; height:100%; object-fit:cover }
 #model-table .mt-field input { border:1px solid transparent; padding:8px; background:none; text-overflow:ellipsis; min-width:0; outline-offset:0; font-size:13px }
-#model-table [data-key=name] input { font-weight:650; font-size:14px }
+#model-table [data-key=name] input { display:block; padding-block:3px; font-weight:650; font-size:14px }
+#model-table [data-key=name] input[data-field=accountName] { color:var(--quiet); font-size:12px; font-weight:450 }
+#model-table [data-key=name] input[data-field=accountName]:focus { color:var(--ink) }
 #model-table .mt-field input:hover { border-color:var(--edge) }
 #model-table .mt-field input:focus { background:var(--paper); outline:2px solid var(--blue) }
 #model-table .mt-field input::placeholder { color:var(--quiet) }

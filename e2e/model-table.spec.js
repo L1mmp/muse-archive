@@ -20,7 +20,7 @@ test('Таблица моделей — редактирование, VPN, пе�
   await page.getByRole('link',{name:'Таблица',exact:true}).click();
   const table=page.locator('#model-table');
   const first=table.locator('tbody tr').first();
-  const cell=key=>first.locator('[data-key='+key+'] input');
+  const cell=key=>first.locator('[data-key='+key+'] input:not([data-field])');
   await expect(cell('name')).toHaveValue('Алиса');
   const edit=async(key,value)=>{
     const done=page.waitForResponse(r=>r.url().endsWith(endpoint) && r.request().method()==='POST');
@@ -89,4 +89,32 @@ test('Таблица моделей — редактирование, VPN, пе�
   await expect(cell('gmail')).toHaveValue('example@gmail.com');
   expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
   expect(errors).toEqual([]);
+});
+
+test('Имя Apple ID под названием модели можно исправить прямо в строке', async ({page})=>{
+  await signIn({page});
+  const headers={Origin:new URL(page.url()).origin};
+  const model=await page.request.post('/api/models',{headers,data:{name:'Sasha'}});
+  const {id}=await model.json();
+  const account='/api/model/apple-id?model='+id;
+  const data={name:'??',vpn,email:'test@example.org',phone:'',birthDate:'',region:'',twoFactor:'',notes:'Сохранить'};
+  expect((await page.request.post(account,{headers,data})).ok()).toBeTruthy();
+  await page.goto('/#models/table');
+  const input=page.getByRole('textbox',{name:'Имя Apple ID · Sasha',exact:true});
+  await expect(input).toHaveValue('??',{timeout:2500});
+  await input.fill('Новое имя');
+  const saved=page.waitForResponse(r=>r.url().endsWith(endpoint) && r.request().method()==='POST');
+  await input.press('Enter');
+  expect((await saved).ok()).toBeTruthy();
+  await page.reload();
+  await expect(input).toHaveValue('Новое имя');
+  await expect(page.getByRole('textbox',{name:'Имя · Sasha',exact:true})).toHaveValue('Sasha');
+  expect(await (await page.request.get(account)).json()).toEqual({...data,name:'Новое имя'});
+  const stale=await page.request.post(endpoint,{headers,data:{
+    action:'cell',field:'accountName',id,previous:'??',value:'старый черновик'
+  }});
+  expect(stale.status()).toBe(409);
+  await input.fill('Отмена');
+  await input.press('Escape');
+  await expect(input).toHaveValue('Новое имя');
 });

@@ -45,7 +45,9 @@ export function mountModelTable(root, {api,h,ico,panel,submit,footer,dialog,noti
     return `<div class="mt-field">${portrait}<div class="mt-value"><input type="${key==='gmail'?'email':'text'}" spellcheck="false"
       aria-label="${h(columns[key])} · ${h(row.name)}" autocomplete="off" maxlength="${key==='name'?160:key==='gmail'?254:2000}"
       placeholder="${key==='gmail'?'Добавить почту':'—'}" title="${h(value)}" value="${h(value)}">
-      ${key==='name' && row.accountName && row.accountName!==row.name?`<small title="${h(row.accountName)}">${h(row.accountName)}</small>`:''}</div>
+      ${key==='name'?`<input type="text" data-field="accountName" aria-label="Имя Apple ID · ${h(row.name)}"
+        placeholder="Имя Apple ID" title="Изменить имя Apple ID" autocomplete="off" spellcheck="false"
+        maxlength="160" value="${h(row.accountName)}">`:''}</div>
       ${key==='gmail' && value?action('email','Копировать Gmail','copy'):''}</div>`;
   }
   function draw(){
@@ -135,13 +137,13 @@ export function mountModelTable(root, {api,h,ico,panel,submit,footer,dialog,noti
       selection();
       return;
     }
-    const field=keyOf(input), previous=input.defaultValue, value=input.value.trim();
+    const field=input.dataset.field || keyOf(input), previous=input.defaultValue, value=input.value.trim();
     if(value===previous){input.value=value;return;}
     input.readOnly=true;
     try{
       await save({action:'cell',field,id:row.id,value,previous});
       input.value=input.defaultValue=value;
-      if(field==='name') row.name=value;
+      if(field==='name' || field==='accountName') row[field]=value;
       else row.values[field]=value;
     } catch(error){
       input.value=previous;
